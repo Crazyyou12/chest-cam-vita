@@ -8,6 +8,7 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/kernel/threadmgr.h>
 #include <vitaGL.h>
+#include <vitashark.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,13 +103,18 @@ static const char *LENS_F =
 
 typedef struct { GLuint p; GLint vp[4], m[3], opt, amb, dirCol, ldir, eye, torchPos, torchDir, flashPos, fogCol, p0, p1; } Prog;
 static Prog lit, fx, txt, lens;
+/* the shader compiler's own messages go to the log */
+static void compiler_log(const char *msg, shark_log_level level, int line) {
+  char s[700]; snprintf(s, sizeof s, "line %d: %s", line, msg); logf_(level == SHARK_LOG_ERROR ? "compile error," : "compiler note,", s);
+}
 static Prog program(const char *vs, const char *fs, const char **attrs, int n) {
   Prog P; memset(&P, 0, sizeof P); P.p = glCreateProgram();
-  const char *src[2] = { vs, fs }; GLenum type[2] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
+  const char *src[2] = { vs, fs }; GLenum type[2] = { GL_CG_VERTEX_SHADER_EXT, GL_CG_FRAGMENT_SHADER_EXT };
   for (int i = 0; i < 2; i++) {
     GLuint s = glCreateShader(type[i]); glShaderSource(s, 1, &src[i], NULL); glCompileShader(s);
     GLint ok = 0; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) { char msg[1024] = {0}; glGetShaderInfoLog(s, sizeof msg - 1, NULL, msg); logf_("shader", msg); }
+    if (!ok) { logf_("shader did not compile:", i ? "fragment" : "vertex"); sceKernelDelayThread(500000); sceKernelExitProcess(0); }
+    step(i ? "  fragment compiled" : "  vertex compiled");
     glAttachShader(P.p, s);
   }
   for (int i = 0; i < n; i++) glBindAttribLocation(P.p, i, attrs[i]);
@@ -229,13 +235,14 @@ int main(void) {
   scePowerSetArmClockFrequency(444); scePowerSetBusClockFrequency(222);
   scePowerSetGpuClockFrequency(222); scePowerSetGpuXbarClockFrequency(166);
   sceIoRemove("ux0:data/chestcam/log.txt");
-  logf_("Chest Cam", "test build 2");
+  logf_("Chest Cam", "test build 3");
   int shacc = exists("ur0:data/libshacccg.suprx") || exists("ur0:data/external/libshacccg.suprx");
   logf_("libshacccg.suprx:", shacc ? "found" : "MISSING");
   if (!shacc) { logf_("stopping:", "install libshacccg.suprx in ur0:data/ first"); sceKernelDelayThread(500000); sceKernelExitProcess(0); }
   step("starting graphics");
   vglInitExtended(0, SCR_W, SCR_H, 16*1024*1024, SCE_GXM_MULTISAMPLE_NONE);
   step("graphics started");
+  shark_install_log_cb(compiler_log); shark_set_warnings_level(SHARK_WARN_LOW);
   vglWaitVblankStart(GL_TRUE);
   sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
 
@@ -350,7 +357,7 @@ int main(void) {
     snprintf(s, sizeof s, "%04d-%02d-%02d %02d:%02d:%02d", d.year, d.month, d.day, d.hour, d.minute, d.second); text(SCR_W-230, 22, 16, white, s);
     text(SCR_W-250, 44, 16, white, "CHEST CAM 4  X60392817");
     snprintf(s, sizeof s, "R4 CARBINE  %d / %d", G.ammo, G.res); text(22, SCR_H-52, 18, white, s);
-    snprintf(s, sizeof s, "TEST BUILD 2   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-28, 14, dim, s);
+    snprintf(s, sizeof s, "TEST BUILD 3   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-28, 14, dim, s);
     text(SCR_W-420, SCR_H-28, 14, dim, "LEFT: DAY/NIGHT  UP: LIGHT  SELECT: LENS");
     glBindTexture(GL_TEXTURE_2D, tFont); flush(&txt, &ortho, 0);
     TRACE("drew overlay");
