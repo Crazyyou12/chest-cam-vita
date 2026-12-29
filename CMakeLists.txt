@@ -6,11 +6,11 @@ project(ChestCam C CXX)
 include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3 -ffast-math -std=gnu11 -Wall")
 
-add_executable(chestcam src/main.c src/game.c)
+add_executable(chestcam src/main.c src/game.c src/audio.c)
 set_target_properties(chestcam PROPERTIES LINKER_LANGUAGE CXX)
 target_link_libraries(chestcam
   -Wl,--start-group vitaGL vitashark SceShaccCgExt mathneon taihen_stub SceShaccCg_stub -Wl,--end-group m
-  SceAppMgr_stub SceAppUtil_stub SceCommonDialog_stub SceCtrl_stub SceDisplay_stub SceGxm_stub
+  SceAppMgr_stub SceAppUtil_stub SceAudio_stub SceCommonDialog_stub SceCtrl_stub SceDisplay_stub SceGxm_stub
   SceKernelDmacMgr_stub ScePower_stub SceRtc_stub SceSysmodule_stub)
 
 file(GLOB DATA_FILES "${CMAKE_SOURCE_DIR}/data/*")

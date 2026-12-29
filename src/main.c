@@ -15,6 +15,7 @@
 #include <math.h>
 #include "game.h"
 #include "level.h"
+#include "audio.h"
 
 int _newlib_heap_size_user = 128*1024*1024;
 
@@ -86,7 +87,7 @@ static const char *QUAD_V =
 "void main(float2 aP, out float4 pos : POSITION, out float2 v : TEXCOORD0) { v = aP*0.5 + 0.5; pos = float4(aP, 0.0, 1.0); }\n";
 static const char *LENS_F =
 "float4 main(float2 v : TEXCOORD0, uniform sampler2D tex : TEXUNIT0, uniform float4 p0, uniform float4 p1) : COLOR {\n"
-" float time = p0.x, asp = p0.y; float2 blur = p1.xy, px = p1.zw;\n"
+" float time = p0.x, asp = p0.y, hurt = p0.z, dark = p0.w; float2 blur = p1.xy, px = p1.zw;\n"
 " float2 p = v*2.0 - 1.0; float2 a = float2(p.x*asp, p.y)/sqrt(asp*asp + 1.0); float r = dot(a, a);\n"
 " float2 u = p*(1.0 + 0.56*r)/1.43*0.5 + 0.5; u.x += blur.x*(v.y - 0.5)*2.6;\n"
 " float2 ca = (u - 0.5)*(r*0.022); float3 mid = tex2D(tex, u).rgb;\n"
@@ -98,6 +99,7 @@ static const char *LENS_F =
 " float2 g = frac(floor(v*float2(720.0, 408.0))*float2(0.1031, 0.1137) + frac(time*7.3)*9.1); g += dot(g, g.yx + 19.19);\n"
 " c += (frac((g.x + g.y)*g.x) - 0.5)*(0.038 + 0.06*max(0.0, 0.3 - l));\n"
 " c *= 1.0 - smoothstep(0.36, 0.95, r)*0.6;\n"
+" c = lerp(c, float3(0.34, 0.01, 0.0), clamp(hurt*(0.25 + 0.75*smoothstep(0.05, 0.7, r)), 0.0, 0.85)); c *= 1.0 - dark;\n"
 " float2 e = abs(u - 0.5)*2.0; c *= (1.0 - smoothstep(0.955, 1.005, max(e.x, e.y)))*(1.0 - smoothstep(0.93, 1.02, r));\n"
 " return float4(c, 1.0); }\n";
 
@@ -196,8 +198,8 @@ static void draw(const Mesh *M, const Mat *model, const Mat *vp, int probe_each)
 }
 
 /* ---------------- sprites, light shafts and text ---------------- */
-static float fxv[4000*9]; static int nfx;
-static void fx_vertex(const float *p, float u, float v, const float *c) { if (nfx >= 4000) return; float *o = fxv + nfx++*9; o[0]=p[0]; o[1]=p[1]; o[2]=p[2]; o[3]=u; o[4]=v; memcpy(o+5, c, 16); }
+static float fxv[12000*9]; static int nfx;
+static void fx_vertex(const float *p, float u, float v, const float *c) { if (nfx >= 12000) return; float *o = fxv + nfx++*9; o[0]=p[0]; o[1]=p[1]; o[2]=p[2]; o[3]=u; o[4]=v; memcpy(o+5, c, 16); }
 static void fx_quad(float p[4][3], const float uv[4][2], const float *c) { static const int order[6] = {0,1,2,0,2,3}; for (int i = 0; i < 6; i++) { int k = order[i]; fx_vertex(p[k], uv[k][0], uv[k][1], c); } }
 static const float SQ[4][2] = {{-1,-1},{1,-1},{1,1},{-1,1}};
 static void sprite(const float *at, float s, const float *c, const float *right, const float *up) {
@@ -231,11 +233,86 @@ static void text(float x, float y, float size, const float *col, const char *s) 
   }
 }
 
+void plat_sound(int id, float vol, float rate, const float *at, float wait) {
+  float pan = 0; int muffled = 0;
+  if (at) {
+    float dx = at[0] - G.x, dz = at[1] - G.z, d = hypotf(dx, dz);
+    vol /= 1 + d*.16f;
+    if (d > .1f) pan = (dx*cosf(G.yaw) - dz*sinf(G.yaw))/d;
+    if (!sees(G.x, G.z, at[0], at[1])) { muffled = 1; vol *= .7f; }
+  }
+  audio_play(id, vol*.9f, rate, pan, muffled, wait);
+}
+
+#define ZKINDS 6
+static Mesh zmesh[ZKINDS][7];
+static const int PART_MESH[PARTS] = { 0, 1, 2, 3, 4, 3, 4, 5, 6, 5, 6 };
+static void draw_zombies(const Mat *vp) {
+  for (int i = 0; i < MAXZ; i++) {
+    Zombie *a = &G.zed[i]; if (!a->used) continue;
+    float lo[3] = { a->x - 1.3f, -.1f, a->z - 1.3f }, hi[3] = { a->x + 1.3f, 2.3f, a->z + 1.3f };
+    if (!visible(vp, lo, hi)) continue;
+    Mat m[PARTS]; zombie_pose(a, m);
+    float flash = a->flinch*.12f;
+    light_from_probe(a->x, a->z, .035f + flash, .05f);
+    for (int p = 0; p < PARTS; p++) draw(&zmesh[a->model][PART_MESH[p]], &m[p], NULL, 0);
+  }
+}
+static void flat_quad(const float *at, const float *n, float s, const float *col) {
+  float u[3] = { 1, 0, 0 }, w[3] = { 0, 0, 1 };
+  if (fabsf(n[1]) < .5f) { u[0] = -n[2]; u[2] = n[0]; w[1] = 1; w[2] = 0; }
+  sprite(at, s, col, u, w);
+}
+static void draw_bits(const Mat *vp) {
+  for (int i = 0; i < MAXZ; i++) {
+    Zombie *a = &G.zed[i]; if (!a->used) continue;
+    float at[3] = { a->x, .006f, a->z }, up[3] = { 0, 1, 0 }, c[4] = { 0, 0, 0, .5f };
+    flat_quad(at, up, a->r*1.7f, c);
+  }
+  for (int i = 0; i < G.ndecals; i++) {
+    const Decal *d = &G.decals[i];
+    if (d->blood) { float c[4] = { .11f, .005f, .004f, .9f }; flat_quad(d->p, d->n, d->s*1.5f, c); flat_quad(d->p, d->n, d->s, c); }
+    else { float c[4] = { .015f, .012f, .01f, .95f }; flat_quad(d->p, d->n, d->s*1.5f, c); }
+  }
+  float right[3] = { G.cam.m[0], G.cam.m[1], G.cam.m[2] }, up[3] = { G.cam.m[4], G.cam.m[5], G.cam.m[6] };
+  for (int i = 0; i < G.nparts; i++) if (!G.parts[i].add) {
+    const Part *q = &G.parts[i]; float c[4] = { q->c[0], q->c[1], q->c[2], q->c[3]*q->life/q->max }; sprite(q->p, q->s, c, right, up);
+  }
+  flush(&fx, vp, 0);
+  for (int i = 0; i < G.nparts; i++) if (G.parts[i].add) { const Part *q = &G.parts[i]; sprite(q->p, q->s, q->c, right, up); }
+  flush(&fx, vp, 1);
+}
+static const float STATION_COL[STATIONS][3] = { { .35f, 1, .3f }, { 1, .45f, .12f }, { .3f, .55f, 1 } };
+static void draw_stations(const Mat *vp) {
+  for (int i = 0; i < STATIONS; i++) {
+    float x = STATION_AT[i][0], z = STATION_AT[i][1], near = G.station == i ? 1.6f : 1;
+    float c[4] = { STATION_COL[i][0], STATION_COL[i][1], STATION_COL[i][2], .2f*near }, a[3] = { x, 3.5f, z }, b[3] = { x, 0, z }, up[3] = { 0, 1, 0 }, at[3] = { x, .02f, z };
+    ribbon(a, b, .3f, .55f, c); c[3] = .45f*near; flat_quad(at, up, 1.1f, c);
+  }
+  flush(&fx, vp, 1);
+}
+static void centred(float x, float y, float size, const float *col, const char *s) { text(x - strlen(s)*size*.3f, y, size, col, s); }
+/* where a point in the world ends up on screen, allowing for the curve of the lens */
+static int on_screen(const Mat *vp, const float *p, int lensOn, float *sx, float *sy) {
+  float c[4]; for (int r = 0; r < 4; r++) c[r] = vp->m[r]*p[0] + vp->m[r+4]*p[1] + vp->m[r+8]*p[2] + vp->m[r+12];
+  if (c[3] < .1f) return 0;
+  float qx = c[0]/c[3], qy = c[1]/c[3], x = qx, y = qy, asp = (float)SCR_W/SCR_H;
+  if (lensOn) for (int i = 0; i < 12; i++) {
+    float r = (x*x*asp*asp + y*y)/(asp*asp + 1), k = 1.43f/(1 + .56f*r);
+    x += (qx*k - x)*.6f; y += (qy*k - y)*.6f;
+  }
+  if (fabsf(x) > .95f || fabsf(y) > .9f) return 0;
+  *sx = (x*.5f + .5f)*SCR_W; *sy = (.5f - y*.5f)*SCR_H; return 1;
+}
+static void panel(float x, float y, float w, float h, const float *col) {   /* a soft dark patch behind menu text */
+  float at[3] = { x, y, 0 }, r[3] = { w/h, 0, 0 }, u[3] = { 0, 1, 0 }; sprite(at, h, col, r, u);
+}
+
 int main(void) {
   scePowerSetArmClockFrequency(444); scePowerSetBusClockFrequency(222);
   scePowerSetGpuClockFrequency(222); scePowerSetGpuXbarClockFrequency(166);
   sceIoRemove("ux0:data/chestcam/log.txt");
-  logf_("Chest Cam", "test build 3");
+  logf_("Chest Cam", "test build 4");
   int shacc = exists("ur0:data/libshacccg.suprx") || exists("ur0:data/external/libshacccg.suprx");
   logf_("libshacccg.suprx:", shacc ? "found" : "MISSING");
   if (!shacc) { logf_("stopping:", "install libshacccg.suprx in ur0:data/ first"); sceKernelDelayThread(500000); sceKernelExitProcess(0); }
@@ -262,7 +339,13 @@ int main(void) {
   Mesh wallM = mesh("wall",0), floorM = mesh("floor",0), ceilM = mesh("ceil",0), detailM = mesh("detail",1), columnM = mesh("column",1),
        propsWood = mesh("props_wood",1), propsOther = mesh("props_other",1), glow[2] = { mesh("glow_day",1), mesh("glow_night",1) },
        gunBody = mesh("gun_body",0), gunSlide = mesh("gun_slide",0), gunMag = mesh("gun_mag",0),
-       handR = mesh("hand_r",0), armR = mesh("arm_r",0), handL = mesh("hand_l",0), armL = mesh("arm_l",0);
+       handR = mesh("hand_r",0), armR = mesh("arm_r",0), pkAmmo = mesh("pk_ammo",0), pkHealth = mesh("pk_health",0);
+  static const char *hands[4] = { "wrap", "mag", "slap", "pinch" }, *parts[7] = { "hips", "torso", "head", "upper", "fore", "thigh", "shin" };
+  Mesh handL[4], armL[4];
+  for (int i = 0; i < 4; i++) { char name[32]; snprintf(name, sizeof name, "h_%s", hands[i]); handL[i] = mesh(name, 0); snprintf(name, sizeof name, "a_%s", hands[i]); armL[i] = mesh(name, 0); }
+  for (int z = 0; z < ZKINDS; z++) for (int i = 0; i < 7; i++) { char name[32]; snprintf(name, sizeof name, "z%d_%s", z, parts[i]); zmesh[z][i] = mesh(name, 0); }
+  int bytes; short *pcm = load("sounds.pcm", &bytes);
+  step("starting sound"); audio_init(pcm);
 
   step("all files loaded");
   /* the scene is drawn into this picture first, then bent by the lens shader */
@@ -277,19 +360,33 @@ int main(void) {
   step("ready to draw");
   int frame = 0;
 #define TRACE(x) do { if (frame < 2) step(x); } while (0)
-  game_reset();
+  G.night = 1; G.chest = 1; game_hub();
+  int title = 1, paused = 0;
   SceUInt64 last = sceKernelGetProcessTimeWide(); unsigned before = 0; int lensOn = 1; float fps = 30;
   for (;;) {
     SceCtrlData c; sceCtrlPeekBufferPositive(0, &c, 1);
     unsigned hit = c.buttons & ~before; before = c.buttons;
 #define AXIS(v) (fabsf(((v) - 128)/127.0f) < .15f ? 0 : ((v) - 128)/127.0f)
-    Pad pad = { AXIS(c.lx), AXIS(c.ly), AXIS(c.rx), AXIS(c.ry), !!(c.buttons & SCE_CTRL_RTRIGGER), !!(c.buttons & SCE_CTRL_LTRIGGER), !!(c.buttons & SCE_CTRL_CIRCLE) };
-    if (hit & SCE_CTRL_LEFT) G.night = !G.night;
+    Pad pad = { AXIS(c.lx), AXIS(c.ly), AXIS(c.rx), AXIS(c.ry), !!(c.buttons & SCE_CTRL_RTRIGGER), !!(c.buttons & SCE_CTRL_LTRIGGER),
+                !!(c.buttons & SCE_CTRL_CIRCLE), !!(c.buttons & SCE_CTRL_SQUARE), !!(c.buttons & SCE_CTRL_CROSS) };
     if (hit & SCE_CTRL_UP) G.chest = !G.chest;
     if (hit & SCE_CTRL_SELECT) lensOn = !lensOn;
+    if (title) {
+      if (hit & (SCE_CTRL_CROSS | SCE_CTRL_START)) { title = 0; game_hub(); }
+    } else if (paused) {
+      if (hit & (SCE_CTRL_CROSS | SCE_CTRL_START)) paused = 0;
+      else if (hit & SCE_CTRL_CIRCLE) { paused = 0; game_hub(); }
+    } else if (G.scene == SC_OVER) {
+      if (hit & SCE_CTRL_CROSS) game_zombies(); else if (hit & SCE_CTRL_CIRCLE) game_hub();
+    } else if (hit & SCE_CTRL_START) paused = 1;
+    else if ((hit & SCE_CTRL_CROSS) && G.scene == SC_HUB && G.station >= 0) {
+      if (G.station == 0) game_zombies(); else if (G.station == 1) G.hard = !G.hard; else G.night = !G.night;
+      plat_sound(SND_SEAT, .6f, 1.3f, NULL, 0);
+    }
     SceUInt64 now = sceKernelGetProcessTimeWide(); float dt = (now - last)/1000000.0f; last = now;
     fps += (1/(dt > .001f ? dt : .001f) - fps)*.05f;
-    game_step(&pad, dt > .05f ? .05f : dt);
+    if (!paused && !title) game_step(&pad, dt > .05f ? .05f : dt);
+    else if (title) { Pad still = {0}; game_step(&still, dt > .05f ? .05f : dt); }
 
     int n = G.night; const float *fog = n ? FOG_NIGHT : FOG_DAY, *amb = n ? AMB_NIGHT : AMB_DAY;
     float aspect = 960.0f/544.0f, gfov = 2*atanf(tanf(.73f)/aspect); gfov = gfov < .95f ? .95f : gfov > 1.25f ? 1.25f : gfov;
@@ -315,6 +412,16 @@ int main(void) {
     draw(&columnM, NULL, &VP, 1); draw(&propsOther, NULL, &VP, 1);
     glBindTexture(GL_TEXTURE_2D, tWood); draw(&propsWood, NULL, &VP, 1);
 
+    /* zombies and what they drop */
+    v4(lit.opt, 0, torch, G.flash*2.4f, 0); glBindTexture(GL_TEXTURE_2D, tGrain);
+    draw_zombies(&VP);
+    for (int i = 0; i < MAXK; i++) {
+      const Pickup *p = &G.pk[i]; if (p->life <= 0 || (p->life < 5 && sinf(p->life*14) < 0)) continue;
+      Mat m = mmul(mT(p->x, .02f + sinf(G.time*3)*.015f, p->z), mRY(G.time));
+      light_from_probe(p->x, p->z, .12f, .1f); draw(p->kind ? &pkHealth : &pkAmmo, &m, NULL, 0);
+    }
+    draw_bits(&VP);
+    if (G.scene == SC_HUB) draw_stations(&VP);
     TRACE("drew warehouse");
     /* light shafts */
     float shaft[4] = { n ? .3f : 1, n ? .42f : .93f, n ? .8f : .76f, n ? .05f : .085f };
@@ -328,8 +435,9 @@ int main(void) {
     glClear(GL_DEPTH_BUFFER_BIT); glUseProgram(lit.p); attribs(6); set_rows(lit.vp, &gunVP, 4);
     light_from_probe(G.x, G.z, n ? .065f : .1f, n ? .13f : .22f);
     v4(lit.opt, 0, 0, G.flash*1.3f, 0); glBindTexture(GL_TEXTURE_2D, tGrain);
-    draw(&gunBody, &G.gun, NULL, 0); draw(&gunSlide, &G.slide, NULL, 0); draw(&gunMag, &G.mag, NULL, 0);
-    draw(&handR, &G.handR, NULL, 0); draw(&armR, &G.armR, NULL, 0); draw(&handL, &G.handL, NULL, 0); draw(&armL, &G.armL, NULL, 0);
+    draw(&gunBody, &G.gun, NULL, 0); draw(&gunSlide, &G.slide, NULL, 0); if (G.magVis) draw(&gunMag, &G.mag, NULL, 0);
+    draw(&handR, &G.handR, NULL, 0); draw(&armR, &G.armR, NULL, 0); draw(&handL[G.handStyle], &G.handL, NULL, 0); draw(&armL[G.handStyle], &G.armL, NULL, 0);
+    if (G.looseOn) draw(&gunMag, &G.loose, NULL, 0);
     if (G.flash > .12f) {
       float right[3] = { G.cam.m[0], G.cam.m[1], G.cam.m[2] }, up[3] = { G.cam.m[4], G.cam.m[5], G.cam.m[6] }, a = G.flash*1.3f > 1 ? 1 : G.flash*1.3f;
       float outer[4] = { 1, .6f, .2f, a*.85f }, inner[4] = { 1, .95f, .75f, a };
@@ -343,7 +451,8 @@ int main(void) {
       static const float tri[6] = { -1,-1, 3,-1, -1,3 };
       glUseProgram(lens.p); glBindBuffer(GL_ARRAY_BUFFER, 0); attribs(1); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, tri);
       glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, rtTex);
-      v4(lens.p0, fmodf(G.time, 100), aspect, 0, 0); v4(lens.p1, G.blur[0], G.blur[1], 1.0f/RT_W, 1.0f/RT_H);
+      float low = G.hp < 60 ? (60 - G.hp)/110 : 0, dark = G.scene == SC_OVER ? .65f : paused ? .5f : title ? .4f : 0;
+      v4(lens.p0, fmodf(G.time, 100), aspect, G.hurt*.7f + low, dark); v4(lens.p1, G.blur[0], G.blur[1], 1.0f/RT_W, 1.0f/RT_H);
       glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
@@ -356,9 +465,37 @@ int main(void) {
     SceDateTime d; sceRtcGetCurrentClockLocalTime(&d);
     snprintf(s, sizeof s, "%04d-%02d-%02d %02d:%02d:%02d", d.year, d.month, d.day, d.hour, d.minute, d.second); text(SCR_W-230, 22, 16, white, s);
     text(SCR_W-250, 44, 16, white, "CHEST CAM 4  X60392817");
-    snprintf(s, sizeof s, "R4 CARBINE  %d / %d", G.ammo, G.res); text(22, SCR_H-52, 18, white, s);
-    snprintf(s, sizeof s, "TEST BUILD 3   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-28, 14, dim, s);
-    text(SCR_W-420, SCR_H-28, 14, dim, "LEFT: DAY/NIGHT  UP: LIGHT  SELECT: LENS");
+    float amber[4] = {1,.78f,.3f,1}, green[4] = {.5f,1,.45f,1}, back[4] = {0,0,0,.75f};
+    snprintf(s, sizeof s, "TEST BUILD 4   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
+    if (title) {
+      panel(480, 250, 420, 150, back); flush(&fx, &ortho, 0);
+      centred(480, 170, 64, white, "CHEST CAM"); centred(480, 246, 24, green, "ZOMBIES"); centred(480, 330, 24, amber, "PRESS X TO START");
+    } else if (paused) {
+      centred(480, 190, 44, white, "PAUSED"); centred(480, 270, 24, white, "X  RESUME"); centred(480, 310, 24, white, "CIRCLE  BACK TO THE SAFE ROOM");
+    } else if (G.scene == SC_OVER) {
+      centred(480, 160, 52, red, "YOU DIED");
+      snprintf(s, sizeof s, "ROUND %d     KILLS %d     SCORE %d", G.round, G.kills, G.score); centred(480, 250, 24, white, s);
+      centred(480, 330, 24, amber, "X  TRY AGAIN"); centred(480, 368, 24, white, "CIRCLE  BACK TO THE SAFE ROOM");
+    } else {
+      snprintf(s, sizeof s, "R4 CARBINE  %d / %d", G.ammo, G.res); text(22, SCR_H-52, 20, G.ammo <= 8 ? amber : white, s);
+      if (G.scene == SC_PLAY || G.scene == SC_DYING) {
+        snprintf(s, sizeof s, "ROUND %d", G.round); text(22, 58, 26, red, s);
+        snprintf(s, sizeof s, "ZOMBIES %d   SCORE %d", G.toSpawn + G.alive, G.score); text(22, 90, 16, white, s);
+        snprintf(s, sizeof s, "HEALTH %d%s", (int)ceilf(G.hp), G.hard ? "   HARDCORE" : ""); text(SCR_W-260, SCR_H-52, 20, G.hp < 40 ? red : white, s);
+        text(SCR_W-500, SCR_H-24, 13, dim, "R FIRE  L AIM  SQUARE RELOAD  CIRCLE SLIDE");
+      } else {
+        const char *name[STATIONS] = { "ZOMBIES", G.hard ? "HARDCORE: ON" : "HARDCORE: OFF", G.night ? "NIGHT" : "DAY" };
+        for (int i = 0; i < STATIONS; i++) {
+          float p[3] = { STATION_AT[i][0], 2.0f, STATION_AT[i][1] }, x, y;
+          if (sees(G.x, G.z, p[0], p[2]) && on_screen(&VP, p, lensOn, &x, &y)) centred(x, y, i == 0 ? 24 : 18, i == 0 ? green : i == 1 ? amber : white, name[i]);
+        }
+        text(22, 58, 22, green, "SAFE ROOM");
+        if (G.station >= 0) centred(480, 400, 24, amber, G.station == 0 ? "PRESS X TO START ZOMBIES" : G.station == 1 ? "PRESS X TO TURN HARDCORE ON OR OFF" : "PRESS X TO SWITCH DAY AND NIGHT");
+        text(SCR_W-500, SCR_H-24, 13, dim, "START PAUSE  UP LIGHT  SELECT LENS");
+      }
+      if (G.msgT > 0 && G.station < 0) centred(480, 130, 30, white, G.msg);
+      if (G.aimK < .3f && G.scene != SC_DYING) { float at[3] = {480, 272, 0}, r[3] = {1,0,0}, u[3] = {0,1,0}, c[4] = {1,1,1,.55f}; sprite(at, 3, c, r, u); flush(&fx, &ortho, 0); }
+    }
     glBindTexture(GL_TEXTURE_2D, tFont); flush(&txt, &ortho, 0);
     TRACE("drew overlay");
     vglSwapBuffers(GL_FALSE);

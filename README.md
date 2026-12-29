@@ -1,7 +1,7 @@
 # Chest Cam for PS Vita
 
-The browser game Chest Cam, rebuilt as a Vita homebrew app. **Test build 1**: the warehouse, the bodycam camera, the carbine,
-moving, aiming, sliding and shooting. Zombies, the other guns, reloads, sound and the menu are not in it yet.
+The browser game Chest Cam, rebuilt as a Vita homebrew app. **Test build 4**: a safe room where you pick what to play,
+zombie rounds, the carbine with reloads, and sound. The other guns and more maps are not in it yet.
 
 ## Install
 1. Your Vita needs `libshacccg.suprx` in `ur0:data/`. Many ports need it; if you have run one that does, you already have it.
@@ -14,8 +14,10 @@ moving, aiming, sliding and shooting. Zombies, the other guns, reloads, sound an
 |---|---|
 | Left stick / right stick | Move (push fully forward to run) / look |
 | R / L | Fire / aim |
+| Square | Reload |
 | Circle | Slide |
-| D-pad left | Day or night |
+| X | Choose, at a light in the safe room |
+| Start | Pause (Circle goes back to the safe room) |
 | D-pad up | Chest light |
 | Select | Lens effect on or off |
 
