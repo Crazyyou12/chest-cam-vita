@@ -11,6 +11,8 @@ for a,b in [('k<900;k++){const c=pick(open)','k<260;k++){const c=pick(open)'),("
   ('return this.grid(24,10,(i,j)=>','return this.grid(14,5,(i,j)=>'),('{n:8});detailB','{n:6});detailB'),
   ('const n=o.n||14,m=Math.max(6,n*.6|0);','const n=Math.min(10,o.n||10),m=Math.max(5,n*.6|0);')]:
     assert text.count(a)>=1,a; text=text.replace(a,b)
+assert text.count("if(att.sight==='iron')iron();")==1
+text=text.replace("if(att.sight==='iron')iron();","if(att.sight==='none'){}else if(att.sight==='iron')iron();")
 def big_map(n=32,seed=5):
     """A 96 m square yard of containers and buildings; every open square can be reached."""
     R=random.Random(seed);g=[['#' if i in(0,n-1) or j in(0,n-1) else '.' for i in range(n)] for j in range(n)]
@@ -84,7 +86,7 @@ const tex=(name,t,S)=>{const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAM
 const mesh=(n,m,M)=>F[n+'.mesh']=b64(read(m,M));
 mesh('wall',M_wall);mesh('floor',M_floor);mesh('ceil',M_ceil);mesh('detail',M_detail);mesh('column',M_column);
 tex('t_floor',TX.floor,512);tex('t_wall',TX.wall,512);tex('t_ceil',TX.ceil,512);tex('t_wood',TX.wood,512);tex('t_grain',TX.grain,256);
-const G0=SIZE>60?128:64,info={};
+const G0=SIZE>60?128:64,IDS_=0,info={};
 if(SIZE>60){const B0=Build.prototype.box;Build.prototype.box=function(w,h,d,p,c,o={}){return B0.call(this,w,h,d,p,c,{...o,ch:.001,flat:true})}}
 for(const night of[0,1]){const k=night?'night':'day';bakeStamp='';bake(!!night,true);
   tex('lm_floor_'+k,lmFloor,SIZE>60?512:384);tex('lm_wall_'+k,lmWall,1024);mesh('glow_'+k,M_glow);
@@ -93,8 +95,7 @@ for(const night of[0,1]){const k=night?'night':'day';bakeStamp='';bake(!!night,t
 const wood=[],other=[];for(const p of props){(p.kind==='crate'?wood:other).push(read(p.mesh,p.m))}
 for(const[n,l]of[['props_wood',wood],['props_other',other]]){const a=new Float32Array(l.reduce((s,x)=>s+x.length,0));let o=0;for(const x of l){a.set(x,o);o+=x.length}F[n+'.mesh']=b64(a)}
 info.props=props.map(p=>[p.x,p.z,p.hw]);info.prop_h=props.map(p=>p.h);info.map=MAP;info.sky=SKY;info.windows=WINDOWS;
-if(SIZE>60)return{F,info};
-const g=makeGun('carbine'),w=g.m;
+if(SIZE!==48)return{F,info};
 mesh('pk_ammo',PICKUP.ammo);mesh('pk_health',PICKUP.health);
 /* zombies with fewer sides, so a dozen of them fit on the Vita */
 const L0=Build.prototype.loft,G0_=Build.prototype.grid;let inLoft=false;
@@ -103,21 +104,36 @@ Build.prototype.grid=function(rows,cols,fn,c,o){if(!inLoft&&rows*cols>50){const 
 const PARTS=['hips','torso','head','upper','fore','thigh','shin'],scales=[];
 for(let z=0;z<6;z++){const m=model('z'+z);scales.push(m.scale);for(const n of PARTS)mesh('z'+z+'_'+n,m[n])}
 Build.prototype.loft=L0;Build.prototype.grid=G0_;
-for(const k of['wrap','mag','slap','pinch']){mesh('h_'+k,HANDS[k].hand);mesh('a_'+k,HANDS[k].arm)}
-info.scales=scales;info.wrists=['wrap','mag','slap','pinch'].map(k=>HANDS[k].w);
-info.bolt={rack:w.bolt.kind==='rack'?1:0,p:w.bolt.p,pull:w.bolt.pull||0,axis:w.axis};
+for(const k of['wrap','mag','slap','pinch','under']){mesh('h_'+k,HANDS[k].hand);mesh('a_'+k,HANDS[k].arm)}
+info.scales=scales;info.wr=HAND_R.w;info.wrists=['wrap','mag','slap','pinch','under'].map(k=>HANDS[k].w);
 /* every sound the zombie mode uses, rendered from the same synthesiser */
 ac=new OfflineAudioContext(1,1,22050);const sounds=makeSounds(),snd=[],chunks=[];
-for(const n of['shot_carbine','step','groan','snarl','gurgle','hit','release','magOut','magIn','seat','tap','boltBack','boltRelease','dry','slide','bell','cloth']){
+for(const n of['shot_carbine','shot_smg','shot_shotgun','shot_marksman','shot_pistol','shot_revolver','sup_carbine','sup_smg','sup_shotgun','sup_marksman','sup_pistol','step','groan','snarl','gurgle','hit','release','magOut','magIn','seat','tap','boltBack','boltRelease','dry','slide','bell','cloth','shellIn','pumpBack','pumpFwd','cylOpen','cylClose','brass','shellDrop','magFloor']){
   const l=Array.isArray(sounds[n])?sounds[n]:[sounds[n]];snd.push([n,chunks.length,l.length]);
   for(const b of l){const d=b.getChannelData(0),a=new Int16Array(d.length);for(let i=0;i<d.length;i++)a[i]=Math.max(-1,Math.min(1,d[i]))*32000;chunks.push(a)}}
 const all=new Int16Array(chunks.reduce((t,c)=>t+c.length,0)),offs=[];let o2=0;for(const c of chunks){offs.push([o2,c.length]);all.set(c,o2);o2+=c.length}
 F['sounds.pcm']=b64(all);info.snd=snd;info.offs=offs;
-mesh('gun_body',w.body);mesh('gun_slide',w.slide);mesh('gun_mag',w.mag);
-mesh('hand_r',HAND_R.hand);mesh('arm_r',HAND_R.arm);const L=HANDS[w.style];
+mesh('hand_r',HAND_R.hand);mesh('arm_r',HAND_R.arm);
+const IDS=['carbine','smg','shotgun','marksman','pistol','revolver'],ORDER={sight:['iron','dot','holo','scope'],muzzle:['none','sup','comp'],under:['none','grip','light','laser'],mag:['std','ext']};
+const bare={sight:'none',muzzle:'none',under:'none',mag:'std'},put=(n,a)=>{F[n+'.mesh']=b64(a)},guns=[];
+for(const id of IDS){
+  const d=GUNS[id],base=buildGun(id,{...bare}),B=read(base.body),S=read(base.slide),al=ALLOW[id];
+  const tail=(a,from,what)=>{for(let i=0;i<from.length;i+=1)if(Math.abs(a[i]-from[i])>1e-6&&(i%15)<6)throw Error(id+' '+what+' moved the gun');return a.slice(from.length)};
+  put('g_'+id+'_body',B);put('g_'+id+'_slide',S);mesh('g_'+id+'_mag',base.mag);mesh('g_'+id+'_cyl',base.cyl);mesh('g_'+id+'_pump',base.pump);
+  const G_={name:d.name,dmg:d.dmg,rate:d.rate,kick:d.kick,spread:d.spread,tac:d.tac||0,empty:d.empty||0,pellets:d.pellets||1,auto:d.auto?1:0,mag:d.mag,ext:d.ext||d.mag,res:d.res,
+    hip:base.hip,ads:base.ads,muzzle:base.muzzle,well:base.well,axis:base.axis,bolt:base.bolt.p,pull:base.bolt.pull||0,rack:base.bolt.kind==='rack'?1:0,cyl:base.cylPos,port:base.port,eject:base.eject,
+    sight:[],muz:[],lhand:[],style:[],allow:['sight','muzzle','under','mag'].map(k=>ORDER[k].reduce((m,v,i)=>m|(al[k].includes(v)?1<<i:0),0))};
+  ORDER.sight.forEach((v,i)=>{let w=base;if(al.sight.includes(v)){w=buildGun(id,{...bare,sight:v});put('g_'+id+'_s'+i,id==='pistol'?tail(read(w.slide),S,v):tail(read(w.body),B,v))}G_.sight.push(w.sight)});
+  ORDER.muzzle.forEach((v,i)=>{let w=base;if(i&&al.muzzle.includes(v)){w=buildGun(id,{...bare,muzzle:v});put('g_'+id+'_m'+i,tail(read(w.body),B,v))}G_.muz.push(w.muzzle)});
+  ORDER.under.forEach((v,i)=>{let w=base;if(i&&al.under.includes(v)){w=buildGun(id,{...bare,under:v});put('g_'+id+'_u'+i,tail(read(w.body),B,v))}
+    G_.lhand.push(w.lhand);G_.style.push(['wrap','mag','slap','pinch','under'].indexOf(w.style))});
+  if(al.mag.includes('ext')){const w=buildGun(id,{...bare,mag:'ext'});mesh('g_'+id+'_magx',w.mag);if(id==='shotgun')mesh('g_'+id+'_bodyx',w.body)}
+  guns.push(G_);
+}
+info.guns=guns;
+mesh('case',CASE);mesh('shell',SHELL);mesh('loader',LOADER);
 F['font.rgba']=(()=>{const c=document.createElement('canvas');c.width=1024;c.height=512;const x=c.getContext('2d');x.font='bold 64px monospace';x.textBaseline='top';x.fillStyle='#fff';
   for(let i=0;i<95;i++)x.fillText(String.fromCharCode(32+i),(i%16)*64+8,(i/16|0)*84+8);return b64(x.getImageData(0,0,1024,512).data)})();
-info.gun={hip:w.hip,sight:w.sight,ads:w.ads,muzzle:w.muzzle,lhand:w.lhand,well:w.well,wr:HAND_R.w,wl:L.w,under:g.att.under,sight_type:g.att.sight,rate:g.d.rate,mag:g.cap,res:g.res,kick:g.d.kick};
 return{F,info}}"""
 def run(html):
     open(page,'w').write('<!doctype html><meta charset="utf-8"><body>'+html+'</body>')
@@ -130,35 +146,58 @@ def run(html):
         r=pg.evaluate(JS);b.close()
     os.remove(page);assert not errors,errors
     return r
-big=run(big_page(text));r=run(text)
+def hub_page(t):
+    n=9;m=['#'*n]+['#'+'.'*(n-2)+'#']*(n-2)+['#'*n]
+    def sub(a,b):
+        nonlocal t
+        assert t.count(a)==1,(a,t.count(a)); t=t.replace(a,b)
+    a=t.index('const MAP=[');b=t.index('const N=16,');t=t[:a]+'const MAP='+json.dumps(m)+';\n'+t[b:]
+    sub('const N=16,','const N=9,')
+    a=t.index('for(const c of open){\n  const sides');b=t.index('const LAMPS=[',a)
+    P=[dict(x=3.7,z=z,kind='crate',barrel=False,hw=.47,h=.92,rot=0) for z in(11.3,13.5,15.7)]
+    P+=[dict(x=x,z=z,kind='barrel',barrel=True,hw=.34,h=1.05,rot=0) for x,z in((3.6,3.6),(4.4,3.5),(23.4,3.6),(23.4,23.4))]
+    P+=[dict(x=3.8,z=23.2,kind='sacks',barrel=False,hw=.47,h=.62,rot=0),dict(x=13.5,z=3.6,kind='crate',barrel=False,hw=.47,h=1.65,rot=.05)]
+    t=t[:a]+'props.push(...'+json.dumps(P).replace('false','!1').replace('true','!0')+');\n'+t[b:]
+    a=t.index('const LAMPS=[');b=t.index('const SKY=',a);t=t[:a]+'const LAMPS=[[2,2],[6,2],[4,4],[1,4],[7,4],[2,6],[6,6]].map(([i,j])=>({x:(i+.5)*C,z:(j+.5)*C}));\n'+t[b:]
+    sub('const SKY=[[3,2],[11,10],[2,8]]','const SKY=[[4,3]]')
+    sub('[[3,0,0,1],[9,0,0,1],[13,0,0,1],[0,4,1,0],[0,9,1,0],[0,13,1,0],[15,3,-1,0],[15,10,-1,0],[5,15,0,-1],[9,15,0,-1],[13,15,0,-1]]','[[4,0,0,1],[0,2,1,0],[0,6,1,0],[8,2,-1,0],[8,6,-1,0],[4,8,0,-1]]')
+    sub('k<260;k++){const c=pick(open)','k<70;k++){const c=pick(open)')
+    return t
+big=run(big_page(text));hub=run(hub_page(text));r=run(text)
+for n,d in hub['F'].items(): r['F']['s_'+n]=d
 for n,d in big['F'].items(): r['F']['b_'+n]=d
 for n,d in r['F'].items():
     data=base64.b64decode(d);open(out+'/'+n,'wb').write(data)
     print(n,len(data)//180 if n.endswith('.mesh') else len(data))
-I=r['info'];G=I['gun']
-f=lambda v:'{'+','.join(f'{x:.6f}f' for x in v)+'}' if isinstance(v,list) else f'{v:.6f}f'
+I=r['info']
+f=lambda v:'{'+','.join(f(x) for x in v)+'}' if isinstance(v,list) else f'{float(v):.6f}f'
 h=['/* written by tools/export.py from the browser game; do not edit */']
-for k in ('hip','muzzle','lhand','well','wr','wl'):h.append(f'static const float GUN_{k.upper()}[]={f(G[k])};')
-h.append(f'static const float GUN_SIGHT[]={f(G["sight"])};')
-for k in ('ads','rate','kick'):h.append(f'#define GUN_{k.upper()} {f(float(G[k]))}')
-h.append(f'#define GUN_MAG {int(G["mag"])}\n#define GUN_RES {int(G["res"])}')
+h.append('typedef struct { const char *name; float dmg, rate, kick, spread, tac, empty; int pellets, automatic, mag, ext, res; float hip[3], ads, muzzle[2], well[3], axis[3], bolt[3], pull; int rack; float cyl[3], port[3], eject[3], sight[4][2], muz[3][2], lhand[4][3]; int style[4]; unsigned char allow[4]; } GunDef;')
+rows=[]
+for q in I['guns']:
+    ints=lambda k:str(int(q[k]))
+    row=['"%s"'%q['name']]+[f(q[k]) for k in('dmg','rate','kick','spread','tac','empty')]+[ints(k) for k in('pellets','auto','mag','ext','res')]
+    row+=[f(q[k]) for k in('hip','ads','muzzle','well','axis','bolt','pull')]+[ints('rack')]+[f(q[k]) for k in('cyl','port','eject','sight','muz','lhand')]
+    row+=['{'+','.join(str(int(v)) for v in q[k])+'}' for k in('style','allow')]
+    rows.append('{'+','.join(row)+'}')
+h.append('#define GUNS 6\nstatic const GunDef GUN[GUNS]={\n'+',\n'.join(rows)+'};')
+h.append('static const float GUN_WR[]='+f(I['wr'])+';')
 for k in ('day','night'):
     h.append(f'static const float AMB_{k.upper()}[]={f(I[k]["amb"])};\nstatic const float FOG_{k.upper()}[]={f(I[k]["fog"])};')
 h.append('static const float ZSCALE[]='+f([float(v) for v in I['scales']])+';')
-h.append('static const float WRISTS[4][3]={'+','.join(f(q) for q in I['wrists'])+'};')
-B=I['bolt'];h.append(f'#define BOLT_RACK {B["rack"]}\n#define BOLT_PULL {f(float(B["pull"]))}\nstatic const float BOLT_P[]={f(B["p"])};\nstatic const float MAG_AXIS[]={f(B["axis"])};')
+h.append('static const float WRISTS[5][3]={'+','.join(f(q) for q in I['wrists'])+'};')
 sh=['/* written by tools/export.py; do not edit */']
 for n,first,count in I['snd']: sh.append(f'#define SND_{n.upper()} {first}\n#define N_{n.upper()} {count}')
 sh.append(f'#define SND_TOTAL {len(I["offs"])}')
 sh.append('static const int SND_OFF[][2]={'+','.join('{%d,%d}'%tuple(q) for q in I['offs'])+'};')
 open(out+'/../src/sounds.h','w').write('\n'.join(sh)+'\n')
 h.append('typedef struct { int n; const char *const *map; const float (*props)[3]; const float *prop_h; int nprops; const float (*sky)[2]; int nsky; const float (*windows)[4]; int nwindows; } Level;')
-for i,L in enumerate((I,big['info'])):
+for i,L in enumerate((I,big['info'],hub['info'])):
     h.append(f'static const char *const MAP{i}[]={{'+','.join(f'"{q}"' for q in L['map'])+'};')
     h.append(f'static const float PROPS{i}[][3]={{'+','.join(f(q) for q in L['props'])+'};')
     h.append(f'static const float PROP_H{i}[]={{'+','.join(f(float(v)) for v in L['prop_h'])+'};')
     h.append(f'static const float SKY{i}[][2]={{'+','.join(f([q['x'],q['z']]) for q in L['sky'])+'};')
     h.append(f'static const float WINDOWS{i}[][4]={{'+','.join(f([q['x'],q['z'],float(q['a']),float(q['b'])]) for q in L['windows'])+'};')
-h.append('static const Level LEVELS[2]={'+','.join('{%d,MAP%d,PROPS%d,PROP_H%d,%d,SKY%d,%d,WINDOWS%d,%d}'%(len(L['map']),i,i,i,len(L['props']),i,len(L['sky']),i,len(L['windows'])) for i,L in enumerate((I,big['info'])))+'};')
+h.append('static const Level LEVELS[3]={'+','.join('{%d,MAP%d,PROPS%d,PROP_H%d,%d,SKY%d,%d,WINDOWS%d,%d}'%(len(L['map']),i,i,i,len(L['props']),i,len(L['sky']),i,len(L['windows'])) for i,L in enumerate((I,big['info'],hub['info'])))+'};')
 open(out+'/../src/level.h','w').write('\n'.join(h)+'\n')
-print(G)
+print(len(I["guns"]),"guns")

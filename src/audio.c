@@ -19,6 +19,8 @@ static const short *data;
 static struct { int on, at, len, wait, muffled, age; float pos, rate, l, r, low, send; } v[VOICES];
 static float echoA[4801], echoB[7433], echoLow;   /* two delays of different lengths bounce off each other */
 static int ea, eb, clockv;
+static float master = .8f;
+void audio_volume(float v) { master = v; }
 static float windLow, windSlow, humPhase, gust;
 static unsigned noise = 22222;
 
@@ -67,7 +69,7 @@ void audio_mix(short *out, int frames) {
     float amb = (windLow - windSlow)*(.09f + .05f*sinf(gust)) + tri*110;
     for (int c = 0; c < 2; c++) {
       float x = mix[f*2+c]*.8f + (c ? b : a)*.6f + amb;
-      x = x/(1 + fabsf(x)/70000.0f);   /* soft limit, like an overloaded body camera microphone */
+      x = x*master*1.2f; x = x/(1 + fabsf(x)/70000.0f);   /* soft limit, like an overloaded body camera microphone */
       out[f*2+c] = x > 32767 ? 32767 : x < -32768 ? -32768 : (short)x;
     }
   }

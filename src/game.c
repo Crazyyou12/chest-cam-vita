@@ -3,6 +3,9 @@
 #include <string.h>
 #include "game.h"
 #include "level.h"
+#define WPN (&G.w[G.slot])
+#define DEF (&GUN[WPN->id])
+#define ATT(k) (G.load.att[WPN->id][k])
 
 #define C 3.0f
 #define MAXN 32
@@ -10,7 +13,7 @@
 #define HEIGHT 3.6f
 #define PI 3.14159265f
 Game G;
-const float STATION_AT[STATIONS][2] = { {13.5f, 7.5f}, {7.5f, 13.5f}, {13.5f, 13.5f}, {4.5f, 13.5f} };   /* zombies, hardcore, day or night, DMZ */
+const float STATION_AT[STATIONS][2] = { {8, 6.5f}, {22, 11.5f}, {22, 16.5f}, {19, 6.5f}, {5.6f, 13.5f} };   /* zombies, hardcore, day or night, DMZ, gun bench */
 
 static float clampf(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
 static float lerpf(float a, float b, float t) { return a + (b - a)*t; }
@@ -31,16 +34,18 @@ void mxp(const Mat *m, const float *p, float *o) { for (int r = 0; r < 3; r++) o
 
 /* ---------------- the body and the gun ---------------- */
 static float pendX, pendY, ax, ay, strafe, jolt, gz, gzv, gr, grv, msx, msvx, msy, msvy, msz, msvz, side, slideT, slideCd, slideK, slideDX, slideDZ, aimV, aimHold, cvy, cvp, tired, cool, offX[6], offV[6];
-static int wasAim, wasSlide, wasReload, fired;
-static struct { int on, empty; float t, dur; } act;
-static struct { float p[3], v[3], r[3], s[3], life; } loose;
+static int wasAim, wasSlide, wasReload, wasSwap, wasLight, held;
+static float fired;                        /* how far this frame's shot can be heard */
+enum { ACT_NONE, ACT_MAG, ACT_CYL, ACT_SHELL, ACT_PUMP, ACT_SWAP };
+static struct { int type, empty, stage, stop, eject; float t, dur; } act;
+static struct { float p[3], v[3], r[3], s[3], life; int kind, gun; } loose[MAXL]; static int looseAt;
 static float spawnT, gap, ambT, lastHp;
 static int field[MAXN*MAXN], fieldGoal; static float fieldT, smokeT;
 
 static void say(const char *s, float t) { snprintf(G.msg, sizeof G.msg, "%s", s); G.msgT = t; }
 static void sfx(int first, int n, float vol, float rate, const float *at, float wait) { plat_sound(first + irand(n), vol, rate*frand(.96f, 1.04f), at, wait); }
 #define SFX(name, vol, rate, at, wait) sfx(SND_##name, N_##name, vol, rate, at, wait)
-static void shake(float x, float y, float z) { msvx += x; msvy += y; msvz += z; }
+static void shake(float x, float y, float z) { msvx += x*G.shakeAmt; msvy += y*G.shakeAmt; msvz += z*G.shakeAmt; }
 static void knock(float z, float roll, float head) {
   gzv += z; grv += roll; jolt = fmaxf(jolt, head); int big = fabsf(z) > .5f;
   shake(frand(-1,1)*(.05f + fabsf(z)*(big ? .16f : .1f)), fabsf(z)*(big ? .3f : .1f) + head*.08f, roll*.05f + frand(-.03f,.03f));
@@ -65,26 +70,36 @@ static void move(float *ox, float *oz, float dx, float dz, float r) {
   }
 }
 
+int gun_cap(int id) { return G.load.att[id][ATT_MAG] ? GUN[id].ext : GUN[id].mag; }
+static void arm(Weapon *w, int id) { w->id = id; w->ammo = gun_cap(id); w->res = GUN[id].res; w->light = G.load.att[id][ATT_UNDER] == 2; }
+void game_rearm(void) { arm(&G.w[0], G.load.prim); arm(&G.w[1], G.load.side); memset(&act, 0, sizeof act); }
+void game_defaults(void) {
+  static const int start[6][4] = { {1,0,1,0}, {2,1,3,0}, {0,0,0,0}, {3,0,0,0}, {0,0,2,0}, {0,0,0,0} };   /* sight, muzzle, under barrel, magazine */
+  memcpy(G.load.att, start, sizeof start); G.load.prim = GUN_CARBINE; G.load.side = GUN_PISTOL;
+  G.night = 1; G.chest = 1; G.sens = 1; G.shakeAmt = 1;
+}
 static void reset(int level) {
-  int night = G.night, hard = G.hard, chest = G.chest, stash = G.stash, banked = G.banked;
+  int night = G.night, hard = G.hard, chest = G.chest, stash = G.stash, banked = G.banked; float sens = G.sens, amt = G.shakeAmt; Loadout load = G.load;
   memset(&G, 0, sizeof G);
-  G.night = night; G.hard = hard; G.chest = chest; G.stash = stash; G.banked = banked; G.level = level; G.station = G.crate = -1; smokeT = 0;
+  G.night = night; G.hard = hard; G.chest = chest; G.stash = stash; G.banked = banked; G.sens = sens; G.shakeAmt = amt; G.load = load;
+  G.level = level; G.station = G.crate = -1; smokeT = 0;
   pendX = pendY = ax = ay = strafe = jolt = gz = gzv = gr = grv = msx = msvx = msy = msvy = msz = msvz = slideT = slideCd = slideK = aimV = aimHold = cvy = cvp = tired = cool = 0;
-  side = 1; wasAim = wasSlide = wasReload = fired = 0; memset(offX, 0, sizeof offX); memset(offV, 0, sizeof offV); memset(&act, 0, sizeof act); memset(&loose, 0, sizeof loose);
+  side = 1; wasAim = wasSlide = wasReload = wasSwap = wasLight = held = 0; fired = 0; memset(offX, 0, sizeof offX); memset(offV, 0, sizeof offV); memset(&act, 0, sizeof act); memset(loose, 0, sizeof loose);
   spawnT = gap = fieldT = 0; ambT = 2; fieldGoal = -1;
-  G.x = G.z = 4.5f; G.yaw = G.cy = 3.93f; G.ammo = GUN_MAG; G.res = GUN_RES; G.hp = lastHp = 100;
+  game_rearm();
+  G.x = G.z = 4.5f; G.yaw = G.cy = 3.93f; G.hp = lastHp = 100;
 }
 static void start_round(void) {
   G.round++; G.toSpawn = 4 + G.round*3; spawnT = 2.2f; gap = 0;
   char s[32]; snprintf(s, sizeof s, "ROUND %d", G.round); say(s, 3); SFX(BELL, .7f, 1, NULL, 0);
-  if (G.round > 1 && G.res < (int)ceilf(GUN_RES*.6f)) G.res = (int)ceilf(GUN_RES*.6f);
+  if (G.round > 1) for (int i = 0; i < 2; i++) { int least = (int)ceilf(GUN[G.w[i].id].res*.6f); if (G.w[i].res < least) G.w[i].res = least; }
 }
-void game_hub(void) { reset(0); G.scene = SC_HUB; say("WALK UP TO A LIGHT AND PRESS X", 5); }
+void game_hub(void) { reset(2); G.x = 13.5f; G.z = 21.5f; G.yaw = G.cy = 0; G.scene = SC_HUB; say("WALK UP TO A LIGHT AND PRESS X", 4); }
 void game_zombies(void) { reset(0); G.scene = SC_PLAY; start_round(); }
 
 static void aim_angles(float *dy, float *dp) {
   float lagY = G.yaw - G.cy, lagP = G.pitch - G.cp, u = clampf(G.aimK, 0, 1), k = 1 - u*.5f;
-  float f = u*(1 + tired*2.5f)*.7f, walk = fminf(1, hypotf(G.velX, G.velZ)/1.45f), t = G.time;
+  float f = u*(1 + tired*2.5f)*(ATT(ATT_UNDER) == 1 ? .7f : 1), walk = fminf(1, hypotf(G.velX, G.velZ)/1.45f), t = G.time;
   *dy = (ax + lagY*.8f)*k + (sinf(t*1.15f)*.0045f + sinf(t*2.7f)*.0016f + sinf(G.bob)*.007f*walk)*f;
   *dp = (ay + lagP*.8f)*k + (sinf(t*1.75f)*.0038f + sinf(t*3.9f)*.0011f + fabsf(cosf(G.bob))*.006f*walk)*f;
 }
@@ -133,80 +148,140 @@ static Hit trace(const float *o, const float *d) {
   }
   h.miss = 1; return h;
 }
-static void hurt_zombie(Zombie *a, const Hit *h, const float *dir) {
+static void hurt_zombie(Zombie *a, const Hit *h, const float *dir, float dmg) {
   float at[2] = { a->x, a->z }, back[3] = { -dir[0], -dir[1], -dir[2] };
   a->flinch = 1; a->alert = 1; SFX(HIT, .5f, 1, at, 0);
   puff(h->p, dir, .2f, .008f, .006f, .85f, h->head ? 9 : 4, .9f, h->head ? .045f : .032f, .4f, 0);
   puff(h->p, back, .26f, .012f, .008f, .7f, 2, .4f, .04f, .25f, 0);
-  a->hp -= h->head ? 44*3.2f : 44; G.score += 10;
+  a->hp -= dmg;
   if (a->hp > 0) return;
   a->dead = .001f; G.kills++;
   float up[3] = {0,1,0}; decal(a->x + frand(-.25f,.25f), .008f, a->z + frand(-.25f,.25f), up, frand(.2f,.34f), 1);
   SFX(STEP, .9f, .55f, at, .5f); SFX(GURGLE, .7f, 1, at, 0);
   G.score += (a->type == Z_BRUTE ? 200 : 60) + (h->head ? 40 : 0);
   if (G.mode == MODE_DMZ) G.loot += a->type == Z_BRUTE ? 150 : 25;
-  G.res += (int)ceilf(GUN_MAG*.12f); if (G.res > GUN_RES) G.res = GUN_RES;
-  int low = G.res < GUN_MAG; float r = frand(0, 1), pa = low ? .22f : .1f, ph = G.hp < 70 ? .09f : .03f;
+  WPN->res += (int)ceilf(gun_cap(WPN->id)*.12f); if (WPN->res > DEF->res) WPN->res = DEF->res;
+  int low = WPN->res < gun_cap(WPN->id); float r = frand(0, 1), pa = low ? .22f : .1f, ph = G.hp < 70 ? .09f : .03f;
   int kind = r < pa ? 0 : r < pa + ph ? 1 : -1;
   if (kind >= 0) for (int i = 0; i < MAXK; i++) if (G.pk[i].life <= 0) { G.pk[i].kind = kind; G.pk[i].x = a->x; G.pk[i].z = a->z; G.pk[i].life = 30; break; }
 }
+static void load_mag(void) { int keep = WPN->ammo > 0 ? 1 : 0; WPN->res += WPN->ammo - keep; int n = gun_cap(WPN->id); if (n > WPN->res) n = WPN->res; WPN->res -= n; WPN->ammo = n + keep; }
 static void start_reload(void) {
-  if (act.on || G.ammo >= (G.ammo > 0 ? GUN_MAG + 1 : GUN_MAG)) return;
-  if (G.res <= 0) { say("OUT OF AMMO", 1.2f); return; }
-  act.on = 1; act.empty = G.ammo == 0; act.t = 0; act.dur = (act.empty ? 3.0f : 2.3f) + .25f;
+  if (act.type) return;
+  int id = WPN->id, cap = gun_cap(id), max = cap + (id == GUN_REVOLVER || id == GUN_SHOTGUN ? 0 : 1);
+  if (WPN->ammo >= (WPN->ammo > 0 ? max : cap)) return;
+  if (WPN->res <= 0) { say("OUT OF AMMO", 1.2f); return; }
+  memset(&act, 0, sizeof act); act.empty = WPN->ammo == 0;
+  if (id == GUN_SHOTGUN) act.type = ACT_SHELL;
+  else { act.type = id == GUN_REVOLVER ? ACT_CYL : ACT_MAG; act.dur = (act.empty || id == GUN_REVOLVER ? DEF->empty : DEF->tac) + (ATT(ATT_MAG) ? .2f : 0) + (id == GUN_REVOLVER ? 0 : .25f); }
   SFX(CLOTH, .28f, 1, NULL, 0);
 }
-static void load_mag(void) { int keep = G.ammo > 0 ? 1 : 0, n = GUN_MAG + keep - G.ammo; if (n > G.res) n = G.res; G.ammo += n; G.res -= n; }
+static void drop(int kind, const float *p, const float *v, float spin, float ry, float life) {
+  int i = looseAt = (looseAt + 1) % MAXL;
+  for (int k = 0; k < 3; k++) { loose[i].p[k] = p[k]; loose[i].v[k] = v[k]; loose[i].s[k] = frand(-spin, spin); }
+  loose[i].r[0] = 0; loose[i].r[1] = ry; loose[i].r[2] = 0; loose[i].life = life; loose[i].kind = kind; loose[i].gun = WPN->id;
+}
+static void eject(int kind, const float *local, float vx, float vy, float vz) {   /* a spent case flies out to the right */
+  float p[3], right[3] = { cosf(G.cy), 0, -sinf(G.cy) }, f[3] = { -sinf(G.cy), 0, -cosf(G.cy) }, v[3];
+  mxp(&G.gun, local, p);
+  for (int k = 0; k < 3; k++) v[k] = right[k]*vx + (k == 1 ? vy : 0) - f[k]*vz*.5f;
+  drop(kind, p, v, 15, G.cy + 1.57f, 12);
+}
 #define AT(k) (was < (k) && act.t >= (k))
 static void update_act(float dt) {
-  if (!act.on) return;
-  float was = act.t; act.t += dt/act.dur;
-  if (!act.empty) {
-    if (AT(.135f)) { SFX(RELEASE, .45f, 1, NULL, 0); knock(.05f, -.15f, 0); }
-    if (AT(.215f)) SFX(MAGOUT, .6f, 1, NULL, 0);
-    if (AT(.42f)) SFX(CLOTH, .35f, 1, NULL, 0);
-    if (AT(.665f)) SFX(MAGIN, .55f, 1, NULL, 0);
-    if (AT(.74f)) { load_mag(); SFX(SEAT, .75f, 1, NULL, 0); knock(.2f, -.7f, .7f); }
-    if (AT(.835f)) { SFX(TAP, .55f, 1, NULL, 0); knock(.16f, -.4f, .5f); }
-  } else {
-    if (AT(.065f)) { SFX(RELEASE, .5f, 1, NULL, 0); knock(.04f, .1f, 0); }
-    if (AT(.075f)) {   /* the empty magazine falls away */
-      float well[3] = { GUN_WELL[0], GUN_WELL[1], GUN_WELL[2] }; mxp(&G.gun, well, loose.p);
-      for (int i = 0; i < 3; i++) { loose.v[i] = frand(-.25f, .25f); loose.s[i] = frand(-4, 4); }
-      loose.v[1] = -.5f; loose.r[0] = 0; loose.r[1] = G.yaw; loose.r[2] = .3f; loose.life = 25; SFX(MAGOUT, .45f, 1, NULL, 0);
+  if (!act.type) return;
+  float was = act.t; const GunDef *D = DEF;
+  if (act.type == ACT_MAG) {
+    act.t += dt/act.dur;
+    if (!act.empty) {
+      if (AT(.135f)) { SFX(RELEASE, .45f, 1, NULL, 0); knock(.05f, -.15f, 0); }
+      if (AT(.215f)) SFX(MAGOUT, .6f, 1, NULL, 0);
+      if (AT(.42f)) SFX(CLOTH, .35f, 1, NULL, 0);
+      if (AT(.665f)) SFX(MAGIN, .55f, 1, NULL, 0);
+      if (AT(.74f)) { load_mag(); SFX(SEAT, .75f, 1, NULL, 0); knock(.2f, -.7f, .7f); }
+      if (AT(.835f)) { SFX(TAP, .55f, 1, NULL, 0); knock(.16f, -.4f, .5f); }
+    } else {
+      if (AT(.065f)) { SFX(RELEASE, .5f, 1, NULL, 0); knock(.04f, .1f, 0); }
+      if (AT(.075f)) {   /* the empty magazine falls away */
+        float p[3], v[3] = { frand(-.25f, .25f), -.5f, frand(-.25f, .25f) }; mxp(&G.gun, D->well, p);
+        drop(LOOSE_MAG, p, v, 4, G.yaw, 25); SFX(MAGOUT, .45f, 1, NULL, 0); SFX(MAGFLOOR, .5f, 1, NULL, .5f);
+      }
+      if (AT(.3f)) SFX(CLOTH, .35f, 1, NULL, 0);
+      if (AT(.54f)) SFX(MAGIN, .55f, 1, NULL, 0);
+      if (AT(.61f)) { load_mag(); SFX(SEAT, .75f, 1, NULL, 0); knock(.22f, -.8f, .8f); }
+      if (D->rack) {
+        if (AT(.79f)) SFX(BOLTBACK, .65f, 1, NULL, 0);
+        if (AT(.853f)) { SFX(BOLTRELEASE, .7f, 1, NULL, 0); knock(-.3f, .5f, .6f); }
+      } else if (AT(.79f)) { SFX(BOLTRELEASE, .75f, 1, NULL, 0); knock(-.28f, .9f, .7f); }
     }
-    if (AT(.3f)) SFX(CLOTH, .35f, 1, NULL, 0);
-    if (AT(.54f)) SFX(MAGIN, .55f, 1, NULL, 0);
-    if (AT(.61f)) { load_mag(); SFX(SEAT, .75f, 1, NULL, 0); knock(.22f, -.8f, .8f); }
-    if (BOLT_RACK) {
-      if (AT(.79f)) SFX(BOLTBACK, .65f, 1, NULL, 0);
-      if (AT(.853f)) { SFX(BOLTRELEASE, .7f, 1, NULL, 0); knock(-.3f, .5f, .6f); }
-    } else if (AT(.79f)) { SFX(BOLTRELEASE, .75f, 1, NULL, 0); knock(-.28f, .9f, .7f); }
+    if (act.t >= 1) act.type = ACT_NONE;
+  } else if (act.type == ACT_CYL) {
+    act.t += dt/act.dur;
+    if (AT(.1f)) SFX(CYLOPEN, .6f, 1, NULL, 0);
+    if (AT(.3f)) { knock(.1f, .3f, .3f); for (int i = 0; i < 6 - WPN->ammo; i++) { float l[3] = { frand(-.015f,.015f) - .03f, frand(-.01f,.01f), .02f }; eject(LOOSE_CASE, l, frand(-.3f,.3f), -frand(.2f,.8f), frand(-.1f,.4f)); SFX(BRASS, .16f, frand(.85f,1.15f), NULL, .45f + i*.05f); } }
+    if (AT(.64f)) SFX(SHELLIN, .5f, 1, NULL, 0);
+    if (AT(.7f)) { int n = gun_cap(WPN->id) - WPN->ammo; if (n > WPN->res) n = WPN->res; WPN->ammo += n; WPN->res -= n; SFX(SEAT, .4f, 1.4f, NULL, 0); knock(.12f, -.3f, .4f); }
+    if (AT(.76f)) { float p[3], v[3] = { frand(-.3f,.1f), .2f, frand(-.3f,.3f) }; mxp(&G.gun, D->cyl, p); drop(LOOSE_LOADER, p, v, 5, G.yaw, 15); }
+    if (AT(.845f)) { SFX(CYLCLOSE, .75f, 1, NULL, 0); knock(.1f, -.9f, .5f); }
+    if (act.t >= 1) act.type = ACT_NONE;
+  } else if (act.type == ACT_SHELL) {   /* one shell at a time; firing stops it early */
+    act.t += dt/(act.stage == 0 ? .42f : act.stage == 1 ? .58f : .34f);
+    if (act.stage == 1) { if (AT(.18f)) SFX(CLOTH, .14f, 1, NULL, 0); if (AT(.74f)) { WPN->ammo++; WPN->res--; SFX(SHELLIN, .7f, 1, NULL, 0); knock(.06f, .22f, .2f); } }
+    if (act.t >= 1) {
+      if (act.stage == 2) { int empty = act.empty; memset(&act, 0, sizeof act); if (empty) act.type = ACT_PUMP; }
+      else if (WPN->ammo < gun_cap(WPN->id) && WPN->res > 0 && !act.stop) { act.stage = 1; act.t = 0; }
+      else { act.stage = 2; act.t = 0; }
+    }
+  } else if (act.type == ACT_PUMP) {
+    act.t += dt/.64f;
+    if (AT(.2f)) { SFX(PUMPBACK, .75f, 1, NULL, 0); knock(.14f, -.3f, .4f); }
+    if (AT(.42f) && act.eject) { eject(LOOSE_SHELL, D->eject, frand(1,1.6f), frand(.5f,1.1f), frand(-.1f,.4f)); SFX(SHELLDROP, .45f, 1, NULL, .5f); }
+    if (AT(.62f)) { SFX(PUMPFWD, .8f, 1, NULL, 0); knock(-.2f, .35f, .5f); }
+    if (act.t >= 1) act.type = ACT_NONE;
+  } else {   /* changing weapons */
+    act.t += dt/.6f;
+    if (AT(.46f)) { G.slot = 1 - G.slot; SFX(RELEASE, .35f, 1, NULL, 0); }
+    if (act.t >= 1) act.type = ACT_NONE;
   }
-  if (act.t >= 1) act.on = 0;
 }
 static void try_fire(void) {
-  if (act.on || cool > 0 || G.scene == SC_DYING) return;
-  if (G.ammo <= 0) { cool = .28f; SFX(DRY, .4f, 1, NULL, 0); start_reload(); return; }
-  G.ammo--; cool = GUN_RATE; G.shots++; fired = 1;
-  SFX(SHOT_CARBINE, 1, 1, NULL, 0);
+  if (G.scene == SC_DYING) return;
+  if (act.type) { if (act.type == ACT_SHELL && WPN->ammo > 0) act.stop = 1; return; }
+  const GunDef *D = DEF; int id = WPN->id;
+  if (cool > 0 || (!D->automatic && held)) return;
+  held = 1;
+  if (WPN->ammo <= 0) { cool = .28f; SFX(DRY, .4f, 1, NULL, 0); start_reload(); return; }
+  WPN->ammo--; cool = D->rate; G.shots++;
+  int quiet = ATT(ATT_MUZZLE) == 1, comp = ATT(ATT_MUZZLE) == 2;
+  static const int loud[6][2] = { {SND_SHOT_CARBINE, N_SHOT_CARBINE}, {SND_SHOT_SMG, N_SHOT_SMG}, {SND_SHOT_SHOTGUN, N_SHOT_SHOTGUN}, {SND_SHOT_MARKSMAN, N_SHOT_MARKSMAN}, {SND_SHOT_PISTOL, N_SHOT_PISTOL}, {SND_SHOT_REVOLVER, N_SHOT_REVOLVER} };
+  static const int hush[5][2] = { {SND_SUP_CARBINE, N_SUP_CARBINE}, {SND_SUP_SMG, N_SUP_SMG}, {SND_SUP_SHOTGUN, N_SUP_SHOTGUN}, {SND_SUP_MARKSMAN, N_SUP_MARKSMAN}, {SND_SUP_PISTOL, N_SUP_PISTOL} };
+  if (quiet) sfx(hush[id][0], hush[id][1], .6f, 1, NULL, 0); else sfx(loud[id][0], loud[id][1], 1, 1, NULL, 0);
+  if (id != GUN_SHOTGUN && id != GUN_REVOLVER) SFX(BRASS, .11f, id == GUN_MARKSMAN ? .85f : 1, NULL, frand(.42f, .55f));
   float dy, dp; aim_angles(&dy, &dp);
-  float spread = .014f*(G.aimK > .6f ? .18f : 1) + hypotf(G.velX, G.velZ)*.0025f, yw = G.cy + dy + frand(-spread, spread), pt = G.cp + dp + frand(-spread, spread);
-  float dir[3] = { -sinf(yw)*cosf(pt), sinf(pt), -cosf(yw)*cosf(pt) };
-  Hit h = trace(G.eye, dir);
-  if (h.a) { G.hits++; hurt_zombie(h.a, &h, dir); }
-  else if (!h.miss) {
-    decal(h.p[0], h.p[1], h.p[2], h.n, frand(.022f, .034f), 0);
-    puff(h.p, h.n, .62f, .58f, .5f, .45f, 4, .5f, .06f, .7f, 0); puff(h.p, h.n, 1, .75f, .35f, 1, 2, 2.2f, .012f, .12f, 1);
-    float at[2] = { h.p[0], h.p[2] }; SFX(HIT, .5f, 2.1f, at, 0);
+  float spread = D->spread*(D->pellets > 1 ? 1 : (G.aimK > .6f ? .18f : ATT(ATT_UNDER) == 3 ? .55f : 1)) + hypotf(G.velX, G.velZ)*.0025f;
+  int struck = 0;
+  for (int i = 0; i < D->pellets; i++) {
+    float yw = G.cy + dy + frand(-spread, spread), pt = G.cp + dp + frand(-spread, spread);
+    float dir[3] = { -sinf(yw)*cosf(pt), sinf(pt), -cosf(yw)*cosf(pt) };
+    Hit h = trace(G.eye, dir);
+    if (h.a) { if (!h.a->dead) { hurt_zombie(h.a, &h, dir, h.head ? D->dmg*(D->pellets > 1 ? 2.4f : 3.2f) : D->dmg); struck = 1; } }
+    else if (!h.miss) {
+      decal(h.p[0], h.p[1], h.p[2], h.n, frand(.022f, .034f), 0);
+      puff(h.p, h.n, .62f, .58f, .5f, .45f, D->pellets > 1 ? 1 : 4, .5f, .06f, .7f, 0); puff(h.p, h.n, 1, .75f, .35f, 1, D->pellets > 1 ? 1 : 2, 2.2f, .012f, .12f, 1);
+      float at[2] = { h.p[0], h.p[2] }; if (i < 3) SFX(HIT, .5f, 2.1f, at, 0);
+    }
   }
-  float k = GUN_KICK*.72f*(G.aimK > .6f ? .75f : 1);
-  G.flash = 1; gzv += fminf(k, 1.8f)*.8f; grv += fminf(k, 1.7f)*3.6f*(1 - G.aimK*.55f);
+  if (struck) { G.hits++; G.score += 10; }
+  float k = D->kick*(comp ? .68f : 1)*(ATT(ATT_UNDER) == 1 ? .72f : 1)*(G.aimK > .6f ? .75f : 1);
+  fired = quiet ? 7 : 28; G.flash = quiet ? .35f : 1; G.flashSize = quiet ? .25f : id == GUN_SHOTGUN ? 1.45f : 1;
+  gzv += fminf(k, 1.8f)*.8f; grv += fminf(k, 1.7f)*3.6f*(1 - G.aimK*.55f);
   G.pitch = clampf(G.pitch + k*.011f, -1.2f, 1.2f); G.yaw += frand(-.007f, .007f)*k; cvp += k*.45f; cvy += frand(-.25f, .25f)*k;
+  if (id == GUN_SHOTGUN) { memset(&act, 0, sizeof act); act.type = ACT_PUMP; act.eject = 1; }
+  else if (id != GUN_REVOLVER) eject(LOOSE_CASE, D->eject, frand(1.2f, 2), frand(.8f, 1.6f), frand(-.1f, .5f));
 }
 
 static void player(const Pad *pad, float dt) {
-  float m = (pad->aim || aimHold > 0) ? .55f : 1;   /* sticks, with the same squared response as a controller in the browser */
+  float m = ((pad->aim || aimHold > 0) ? (ATT(ATT_SIGHT) == 3 ? .3f : .55f) : 1)*G.sens;   /* sticks, with the same squared response as a controller in the browser */
   pendX += pad->lx*fabsf(pad->lx)*3.8f*dt*m; pendY += pad->ly*fabsf(pad->ly)*2.6f*dt*m;
   G.safeT += dt;
   if (pad->slide && !wasSlide && slideT <= 0 && slideCd <= 0) {
@@ -216,9 +291,13 @@ static void player(const Pad *pad, float dt) {
   wasSlide = pad->slide;
   if (pad->reload && !wasReload) start_reload();
   wasReload = pad->reload;
+  if (pad->swap && !wasSwap && act.type != ACT_SWAP) { memset(&act, 0, sizeof act); act.type = ACT_SWAP; SFX(CLOTH, .5f, 1, NULL, 0); }
+  wasSwap = pad->swap;
+  if (pad->light && !wasLight) { if (ATT(ATT_UNDER) == 2) WPN->light = !WPN->light; else G.chest = !G.chest; SFX(DRY, .2f, 1, NULL, 0); }
+  wasLight = pad->light;
   float k = 1 - expf(-dt*24), dx = pendX*k, dy = pendY*k; pendX -= dx; pendY -= dy;
   aimHold = pad->fire ? .7f : fmaxf(0, aimHold - dt);
-  int aiming = (pad->aim || aimHold > 0) && !act.on;
+  int aiming = (pad->aim || aimHold > 0) && (!act.type || act.type == ACT_PUMP);
   float lx = aiming ? .05f : .11f, ly = aiming ? .036f : .08f, back = expf(-dt*(aiming ? 6.5f : 3.2f));
   G.yaw -= dx*.85f; G.pitch = clampf(G.pitch - dy*.85f, -1.2f, 1.2f); ax = clampf(ax*back - dx*.3f, -lx, lx); ay = clampf(ay*back - dy*.3f, -ly, ly);
   float mx = pad->mx, my = pad->my, l = hypotf(mx, my); if (l > 1) { mx /= l; my /= l; }
@@ -234,10 +313,10 @@ static void player(const Pad *pad, float dt) {
     jolt = fmaxf(jolt, run ? 1.7f : aiming ? .45f : 1); float f = run ? 1.8f : aiming ? .35f : 1; side = -side; shake(side*.12f*f, -.2f*f, side*.17f*f);
   }
   tired = clampf(tired + dt*(run ? .22f : -.1f), 0, 1);
-  { float w = 13.5f, h = dt/4; for (int i = 0; i < 4; i++) { aimV += (((aiming?1:0) - G.aimK)*w*w - aimV*w*1.55f)*h; G.aimK = clampf(G.aimK + aimV*h, 0, 1.04f); } }
+  { float w = ATT(ATT_SIGHT) == 3 ? 11 : WPN->id >= NPRIMARY ? 16 : 13.5f, h = dt/4; for (int i = 0; i < 4; i++) { aimV += (((aiming?1:0) - G.aimK)*w*w - aimV*w*1.55f)*h; G.aimK = clampf(G.aimK + aimV*h, 0, 1.04f); } }
   if (aiming != wasAim) { wasAim = aiming; SFX(CLOTH, aiming ? .22f : .14f, 1, NULL, 0); shake(frand(-.1f,.1f), aiming ? -.09f : .06f, aiming ? .16f : -.1f); }
-  G.runK += ((run && !act.on && slideT <= 0 ? 1 : 0) - G.runK)*fminf(1, dt*7);
-  cool -= dt; if (pad->fire && G.runK < .5f) try_fire();
+  G.runK += ((run && !act.type && slideT <= 0 ? 1 : 0) - G.runK)*fminf(1, dt*7);
+  cool -= dt; if (!pad->fire) held = 0; if (pad->fire && G.runK < .5f) try_fire();
   update_act(dt);
 }
 
@@ -262,14 +341,14 @@ static void head_at(Zombie *a) {
 static void hurt_player(float dmg) {
   G.hp -= dmg; G.safeT = 0; G.hurt = 1; jolt = 2.5f; cvp += frand(-.6f, .6f); cvy += frand(-.8f, .8f);
   SFX(HIT, .9f, .7f, NULL, 0);
-  if (G.hp <= 0) { G.hp = 0; G.scene = SC_DYING; G.dieT = 0; act.on = 0; SFX(SEAT, .5f, .5f, NULL, .5f); }
+  if (G.hp <= 0) { G.hp = 0; G.scene = SC_DYING; G.dieT = 0; act.type = ACT_NONE; SFX(SEAT, .5f, .5f, NULL, .5f); }
 }
 static void update_zombie(Zombie *a, float dt) {
   if (a->dead) { a->dead = fminf(1, a->dead + dt*1.6f); if (a->dead >= 1) { a->gone += dt; if (a->gone > 9) a->used = 0; } return; }
   a->flinch *= powf(.015f, dt);
   float d = hypotf(G.x - a->x, G.z - a->z), reach = a->type == Z_BRUTE ? 1.55f : 1.25f, at[2] = { a->x, a->z };
   int vis = d < 16 && sees(a->x, a->z, G.x, G.z);
-  if (!a->alert && (d < 5 || vis || (fired && d < 28))) { a->alert = 1; SFX(SNARL, .7f, 1, at, frand(0, .4f)); }
+  if (!a->alert && (d < 5 || vis || (d < fired))) { a->alert = 1; SFX(SNARL, .7f, 1, at, frand(0, .4f)); }
   else if (a->alert && G.mode == MODE_DMZ && d > 38 && G.exfil <= 0) a->alert = 0;
   float tx = G.x, tz = G.z; if (!vis) next_step(a->x, a->z, &tx, &tz);
   if (!a->alert) {
@@ -334,7 +413,7 @@ static void pickups(float dt) {
     Pickup *p = &G.pk[i]; if (p->life <= 0) continue;
     p->life -= dt;
     if (hypotf(p->x - G.x, p->z - G.z) < 1) {
-      if (p->kind == 0) { G.res += (int)ceilf(GUN_RES*.4f); if (G.res > GUN_RES) G.res = GUN_RES; say("AMMO", 1.2f); }
+      if (p->kind == 0) { for (int k = 0; k < 2; k++) { int top = GUN[G.w[k].id].res; G.w[k].res += (int)ceilf(top*.4f); if (G.w[k].res > top) G.w[k].res = top; } say("AMMO", 1.2f); }
       else { if (G.hp >= 100) continue; G.hp = fminf(100, G.hp + 50); say("MEDKIT", 1.2f); }
       p->life = 0; SFX(SEAT, .4f, 1.5f, NULL, 0); SFX(CLOTH, .6f, 1, NULL, 0);
     }
@@ -381,7 +460,7 @@ void game_dmz(void) {
 }
 static void open_crate(Crate *c) {
   c->open = 1; int value = 50*(2 + irand(19)), med = frand(0, 1) < .25f; if (frand(0, 1) < .08f) value = 2500;
-  G.loot += value; G.res += GUN_MAG; if (G.res > GUN_RES) G.res = GUN_RES;
+  G.loot += value; for (int k = 0; k < 2; k++) { int top = GUN[G.w[k].id].res; G.w[k].res += GUN[G.w[k].id].mag; if (G.w[k].res > top) G.w[k].res = top; }
   if (med) G.hp = fminf(100, G.hp + 50);
   char s[64]; snprintf(s, sizeof s, "+$%d  AMMO%s", value, med ? "  MEDKIT" : ""); say(s, 2.5f);
   SFX(SEAT, .7f, 1.4f, NULL, 0); SFX(CLOTH, .6f, 1, NULL, 0);
@@ -407,7 +486,7 @@ static void dmz(const Pad *pad, float dt) {
   if (calling) {
     if (G.exfil <= 0) { say("PICKUP CALLED. STAY IN THE SMOKE.", 3); SFX(BELL, .8f, 1.4f, NULL, 0); for (int i = 0; i < MAXZ; i++) if (G.zed[i].used && hypotf(G.zed[i].x - G.x, G.zed[i].z - G.z) < 35) G.zed[i].alert = 1; }
     G.exfil += dt;
-    if (G.exfil >= EXFIL_TIME) { G.scene = SC_OUT; G.stash += G.loot; G.banked = 1; act.on = 0; SFX(BELL, .9f, 1, NULL, 0); }
+    if (G.exfil >= EXFIL_TIME) { G.scene = SC_OUT; G.stash += G.loot; G.banked = 1; act.type = ACT_NONE; SFX(BELL, .9f, 1, NULL, 0); }
   }
   smokeT -= dt;
   if (smokeT <= 0 && out < 50) { smokeT = .09f; float p[3] = { G.exitX + frand(-.2f,.2f), .1f, G.exitZ + frand(-.2f,.2f) }, up[3] = { 0, 1, 0 }; puff(p, up, .2f, .95f, .25f, .4f, 1, 2.6f, .3f, 2.4f, 0); }
@@ -434,6 +513,7 @@ static void camera(float dt) {
   cvy += ((G.yaw - G.cy)*170 - cvy*19)*dt; G.cy += cvy*dt; cvp += ((G.pitch - G.cp)*170 - cvp*19)*dt; G.cp += cvp*dt; jolt *= powf(.004f, dt);
   gzv += (-280*gz - 24*gzv)*dt; gz += gzv*dt; grv += (-240*gr - 22*grv)*dt; gr += grv*dt;
   float speed = fminf(1.3f, hypotf(G.velX, G.velZ)/2.6f);
+  G.scoped = ATT(ATT_SIGHT) == 3 ? smooth((G.aimK - .7f)/.3f) : 0; float still = 1 - G.scoped*.8f;
   slideK += ((slideT > .12f && !dying ? 1 : 0) - slideK)*fminf(1, dt*(slideT > .12f ? 11 : 6));
   float breathe = 1 + tired*3.5f;
   G.eye[0] = G.x + cosf(G.cy)*sinf(G.bob)*.045f*speed; G.eye[2] = G.z - sinf(G.cy)*sinf(G.bob)*.045f*speed;
@@ -442,9 +522,9 @@ static void camera(float dt) {
   if (G.hp < lastHp - 4) { shake(frand(-1.4f,1.4f), -.9f, (frand(0,1) < .5f ? -1 : 1)*1.3f); G.hurt = fmaxf(G.hurt, .6f); }
   lastHp = G.hp;
   float aimK = G.aimK, lift = sinf(PI*clampf(aimK, 0, 1));
-  static float dip; dip = lerpf(dip, act.on ? 1 : 0, fminf(1, dt*5));
-  float cpitch = G.cp + (sinf(T_*1.3f)*.006f + sinf(T_*3.1f)*.0025f - jolt*.013f + msy + sinf(T_*1.9f)*.006f*breathe) - dying*.15f - dip*.035f*(1 - aimK) - lift*.012f + slideK*.05f;
-  float cyaw = G.cy + (sinf(T_*.9f)*.006f + sinf(T_*2.3f)*.002f + sinf(G.bob)*.022f*speed + msx + sinf(T_*.7f)*.005f*breathe);
+  static float dip; dip = lerpf(dip, act.type == ACT_MAG || act.type == ACT_CYL || act.type == ACT_SHELL ? 1 : 0, fminf(1, dt*5));
+  float cpitch = G.cp + (sinf(T_*1.3f)*.006f + sinf(T_*3.1f)*.0025f - jolt*.013f*G.shakeAmt + msy + sinf(T_*1.9f)*.006f*breathe)*still - dying*.15f - dip*.035f*(1 - aimK) - lift*.012f + slideK*.05f;
+  float cyaw = G.cy + (sinf(T_*.9f)*.006f + sinf(T_*2.3f)*.002f + sinf(G.bob)*.022f*speed*G.shakeAmt + msx + sinf(T_*.7f)*.005f*breathe)*still;
   float roll = msz + lift*.03f + slideK*.15f + sinf(G.bob)*.042f*speed + (G.yaw - G.cy)*.18f + clampf(cvy*.022f, -.08f, .08f) - strafe*.045f + sinf(T_*.6f)*.007f + dying*1.3f;
   G.roll = roll;
   G.cam = mT(G.eye[0], G.eye[1], G.eye[2]); CHAIN(G.cam, mRY(cyaw)); CHAIN(G.cam, mRX(cpitch)); CHAIN(G.cam, mRZ(roll));
@@ -452,45 +532,90 @@ static void camera(float dt) {
   G.blur[0] = clampf((G.cy - oy)*.22f, -.012f, .012f); G.blur[1] = clampf((G.cp - op)*-.22f, -.012f, .012f);
 
   /* the gun, the magazine and the free hand: where they should be right now */
-  float off[6] = {0}, handP[3] = V3(GUN_LHAND), magPos[3] = V3(GUN_WELL), slideZ = 0; int style = HAND_WRAP, magVis = 1;
-  if (act.on) {
-    const float *R = GUN_LHAND, *W = GUN_WELL, *A = MAG_AXIS, *B = BOLT_P; float t = act.t, v[6];
-    float pouch[3] = { R[0]-.15f, R[1]-.29f, R[2]+.11f };
-#define ALONG(k, x, z) {W[0]+A[0]*(k)+(x), W[1]+A[1]*(k), W[2]+A[2]*(k)+(z)}
+  const GunDef *D = DEF; int id = WPN->id, pistol = id == GUN_PISTOL;
+  const float *R = D->lhand[ATT(ATT_UNDER)]; int hold = D->style[ATT(ATT_UNDER)];
+  float off[6] = {0}, handP[3] = V3(R), magPos[3] = V3(D->well), slideZ = 0, pumpZ = 0, cylK = 0, v[6], t = act.t;
+  int style = hold, magVis = id != GUN_SHOTGUN && id != GUN_REVOLVER, magKind = MAG_OWN;
+  float pouch[3] = { R[0]-.15f, R[1]-.29f, R[2]+.11f };
 #define KF(keys, dim, out) kf(keys, sizeof keys/sizeof *keys, dim, t, out)
+  if (act.type == ACT_MAG) {
+    const float *W = D->well, *A = D->axis, *B = D->bolt;
+#define ALONG(k, x, z) {W[0]+A[0]*(k)+(x), W[1]+A[1]*(k), W[2]+A[2]*(k)+(z)}
     if (!act.empty) {
       Key hk[] = { {0,V3(R),1}, {.14f,ALONG(0,0,0),1}, {.2f,ALONG(0,0,0),1}, {.29f,ALONG(.1f,0,0),0}, {.42f,V3(pouch),0}, {.51f,V3(pouch),1}, {.64f,ALONG(.13f,-.01f,.012f),0},
                    {.71f,ALONG(.035f,0,0),1}, {.745f,ALONG(0,0,0),1}, {.8f,ALONG(.035f,0,0),1}, {.835f,ALONG(-.004f,0,0),1}, {.9f,ALONG(.03f,-.03f,0),0}, {1,V3(R),1} };
       KF(hk, 3, handP);
-      style = t < .1f || t > .89f ? HAND_WRAP : t < .775f ? HAND_MAG : t < .86f ? HAND_SLAP : HAND_WRAP;
+      style = t < .1f || t > .89f ? hold : t < .775f ? HAND_MAG : t < .86f ? HAND_SLAP : hold;
       if (t >= .2f && t < .745f) memcpy(magPos, handP, 12);
       Key ok[] = { {0,{0},1}, {.13f,{-.055f,.085f,-.125f,.18f,.14f,-.6f},0}, {.42f,{-.055f,.07f,-.125f,.12f,.12f,-.5f},0}, {.66f,{-.055f,.09f,-.125f,.2f,.14f,-.62f},0},
                    {.745f,{-.055f,.108f,-.125f,.28f,.1f,-.54f},1}, {.835f,{-.05f,.104f,-.125f,.3f,.12f,-.5f},1}, {1,{0},1} };
-      KF(ok, 6, off);
+      Key pk[] = { {0,{0},1}, {.13f,{-.048f,.132f,-.075f,.4f,.3f,-.4f},0}, {.45f,{-.048f,.122f,-.075f,.3f,.3f,-.35f},0}, {.7f,{-.048f,.142f,-.075f,.48f,.28f,-.35f},0},
+                   {.745f,{-.048f,.162f,-.075f,.58f,.26f,-.32f},1}, {.835f,{-.043f,.147f,-.085f,.42f,.24f,-.3f},1}, {1,{0},1} };
+      if (pistol) KF(pk, 6, off); else KF(ok, 6, off);
     } else {
       float ready[3] = { B[0]-.035f, B[1]-.015f, B[2]+.02f };
-      if (BOLT_RACK) {
+      if (D->rack) {
         Key hk[] = { {0,V3(R),1}, {.07f,V3(R),1}, {.19f,ALONG(.1f,-.06f,.03f),0}, {.3f,V3(pouch),1}, {.36f,V3(pouch),1}, {.48f,ALONG(.14f,-.012f,.014f),0}, {.56f,ALONG(.035f,0,0),1}, {.61f,ALONG(0,0,0),1}, {.66f,ALONG(.012f,0,0),1},
-                     {.74f,V3(ready),0}, {.782f,V3(B),1}, {.812f,{B[0],B[1],B[2]+BOLT_PULL},1}, {.853f,{B[0],B[1],B[2]+BOLT_PULL},1}, {.9f,{B[0]-.05f,B[1]-.03f,B[2]+.07f},0}, {1,V3(R),1} };
+                     {.74f,V3(ready),0}, {.782f,V3(B),1}, {.812f,{B[0],B[1],B[2]+D->pull},1}, {.853f,{B[0],B[1],B[2]+D->pull},1}, {.9f,{B[0]-.05f,B[1]-.03f,B[2]+.07f},0}, {1,V3(R),1} };
         KF(hk, 3, handP);
-        Key sk[] = { {0,{0},1}, {.782f,{0},1}, {.812f,{BOLT_PULL},1}, {.853f,{BOLT_PULL},1}, {.875f,{0},1}, {1,{0},1} };
+        float start = pistol ? .038f : 0;
+        Key sk[] = { {0,{start},1}, {.782f,{start},1}, {.812f,{D->pull},1}, {.853f,{D->pull},1}, {.875f,{0},1}, {1,{0},1} };
         KF(sk, 1, v); slideZ = v[0];
       } else {
         Key hk[] = { {0,V3(R),1}, {.07f,V3(R),1}, {.19f,ALONG(.1f,-.06f,.03f),0}, {.3f,V3(pouch),1}, {.36f,V3(pouch),1}, {.48f,ALONG(.14f,-.012f,.014f),0}, {.56f,ALONG(.035f,0,0),1}, {.61f,ALONG(0,0,0),1}, {.66f,ALONG(.012f,0,0),1},
                      {.74f,V3(ready),0}, {.79f,V3(B),1}, {.82f,{B[0]+.012f,B[1],B[2]},1}, {.88f,{B[0]-.06f,B[1]-.04f,B[2]+.03f},0}, {1,V3(R),1} };
         KF(hk, 3, handP);
       }
-      style = t < .16f || t > .9f ? HAND_WRAP : t < .68f ? HAND_MAG : BOLT_RACK ? HAND_PINCH : HAND_SLAP;
+      style = t < .16f || t > .9f ? hold : t < .68f ? HAND_MAG : D->rack ? HAND_PINCH : HAND_SLAP;
       if (t >= .075f && t < .3f) magVis = 0; else if (t >= .3f && t < .61f) memcpy(magPos, handP, 12);
       Key ok[] = { {0,{0},1}, {.1f,{-.045f,.075f,-.125f,.1f,.08f,-.3f},0}, {.3f,{-.055f,.082f,-.125f,.16f,.14f,-.62f},0}, {.55f,{-.055f,.092f,-.125f,.22f,.14f,-.62f},0}, {.61f,{-.055f,.115f,-.125f,.29f,.1f,-.55f},1},
                    {.74f,{-.05f,.092f,-.125f,.22f,.06f,-.42f},0}, {.81f,{-.048f,.088f,-.125f,.24f,.04f,-.36f},1}, {.9f,{-.02f,.034f,-.04f,.06f,.02f,-.12f},0}, {1,{0},1} };
-      KF(ok, 6, off);
+      Key pk[] = { {0,{0},1}, {.1f,{-.038f,.122f,-.075f,.25f,.2f,-.25f},0}, {.3f,{-.048f,.127f,-.075f,.36f,.3f,-.4f},0}, {.55f,{-.048f,.142f,-.075f,.48f,.28f,-.35f},0}, {.61f,{-.048f,.164f,-.075f,.6f,.26f,-.32f},1},
+                   {.74f,{-.033f,.122f,-.075f,.2f,.22f,.14f},0}, {.812f,{-.028f,.112f,-.05f,.14f,.22f,.22f},1}, {.853f,{-.028f,.112f,-.055f,.14f,.22f,.22f},1}, {1,{0},1} };
+      if (pistol) KF(pk, 6, off); else KF(ok, 6, off);
     }
+  } else if (act.type == ACT_CYL) {
+    const float *c = D->cyl;
+    float out[3] = { c[0]-.072f, c[1]-.055f, c[2]+.012f }, rod[3] = { c[0]-.05f, c[1]-.012f, c[2]-.085f }, ready[3] = { c[0]-.042f, c[1]-.016f, c[2]+.12f }, seat[3] = { c[0]-.042f, c[1]-.016f, c[2]+.058f }, low[3] = { c[0]-.12f, c[1]-.07f, c[2]+.1f }, nudge[3] = { out[0]+.02f, out[1]+.008f, out[2] };
+    Key ok[] = { {0,{0},1}, {.12f,{-.065f,.08f,-.13f,.12f,.85f,-.4f},0}, {.24f,{-.07f,.06f,-.13f,.85f,.7f,-.2f},0}, {.34f,{-.07f,.055f,-.13f,.9f,.7f,-.2f},1}, {.48f,{-.075f,.105f,-.14f,-.3f,1.05f,-.25f},0},
+                 {.7f,{-.075f,.11f,-.14f,-.34f,1.05f,-.25f},1}, {.8f,{-.075f,.105f,-.14f,-.3f,1.05f,-.25f},0}, {.87f,{-.02f,.05f,-.11f,.1f,.15f,.34f},1}, {1,{0},1} };
+    KF(ok, 6, off);
+    Key hk[] = { {0,V3(R),1}, {.1f,V3(out),1}, {.22f,V3(out),0}, {.3f,V3(rod),1}, {.36f,V3(rod),0}, {.43f,V3(pouch),0}, {.5f,V3(pouch),1}, {.6f,V3(ready),1}, {.66f,V3(seat),1}, {.72f,V3(seat),1}, {.77f,V3(low),0}, {.83f,V3(out),0}, {.86f,V3(nudge),1}, {1,V3(R),1} };
+    KF(hk, 3, handP);
+    style = t < .04f || t > .9f ? hold : t < .45f ? HAND_SLAP : t < .76f ? HAND_PINCH : HAND_SLAP;
+    Key ck[] = { {0,{0},1}, {.1f,{0},1}, {.17f,{1},1}, {.8f,{1},1}, {.85f,{0},1}, {1,{0},1} };
+    KF(ck, 1, v); cylK = v[0];
+    if (t > .45f && t < .76f) { magVis = 1; magKind = MAG_LOADER; magPos[0] = handP[0]; magPos[1] = handP[1]; magPos[2] = handP[2] - .018f; }
+  } else if (act.type == ACT_SHELL) {
+    const float *o = D->port;
+    float below[3] = { o[0]-.035f, o[1]-.095f, o[2]+.05f }, inPort[3] = { o[0], o[1]-.022f, o[2]+.03f }, deeper[3] = { o[0], o[1]-.012f, o[2]-.012f };
+#define TILT {-.05f,.08f,-.07f,.34f,.22f,-.62f}
+    if (act.stage == 0) {
+      Key ok[] = { {0,{0},1}, {1,TILT,1} }; KF(ok, 6, off);
+      Key hk[] = { {0,V3(R),1}, {1,V3(pouch),1} }; KF(hk, 3, handP); style = t > .45f ? HAND_PINCH : hold;
+    } else if (act.stage == 2) {
+      Key ok[] = { {0,TILT,1}, {1,{0},1} }; KF(ok, 6, off);
+      Key hk[] = { {0,V3(pouch),1}, {1,V3(R),1} }; KF(hk, 3, handP); style = t < .5f ? HAND_PINCH : hold;
+    } else {
+      Key ok[] = { {0,TILT,1}, {.6f,TILT,0}, {.76f,{-.05f,.094f,-.07f,.4f,.22f,-.62f},1}, {1,TILT,1} }; KF(ok, 6, off);
+      Key hk[] = { {0,V3(pouch),1}, {.16f,V3(pouch),0}, {.52f,V3(below),0}, {.66f,V3(inPort),0}, {.76f,V3(deeper),1}, {1,V3(pouch),1} }; KF(hk, 3, handP); style = HAND_PINCH;
+      if (t > .14f && t < .76f) { magVis = 1; magKind = MAG_SHELL; magPos[0] = handP[0]; magPos[1] = handP[1]; magPos[2] = handP[2] - .018f; }
+    }
+  } else if (act.type == ACT_PUMP) {
+    Key pk[] = { {0,{0},1}, {.18f,{0},1}, {.42f,{.088f},1}, {.55f,{.088f},1}, {.68f,{0},1}, {1,{0},1} }; KF(pk, 1, v); pumpZ = v[0];
+    Key ok[] = { {0,{0},1}, {.4f,{0,-.014f,.03f,.1f,0,-.15f},0}, {.55f,{0,-.014f,.03f,.09f,0,-.15f},0}, {.7f,{0,-.004f,-.006f,-.01f,0,-.02f},0}, {1,{0},1} }; KF(ok, 6, off);
+    handP[2] += pumpZ;
+  } else if (act.type == ACT_SWAP) {
+    float k = smooth(t < .46f ? t/.46f : (1 - t)/.54f);
+    off[0] = -.03f*k; off[1] = -.3f*k; off[2] = .08f*k; off[3] = -.95f*k; off[4] = .35f*k; off[5] = .3f*k;
   }
+  if (pistol && (!act.type || act.type == ACT_SWAP) && WPN->ammo == 0) slideZ = .038f;
+  if (pistol && !act.type && gzv > .2f && WPN->ammo > 0) slideZ = fminf(.038f, gzv*.05f);
   /* the weapon has weight: it chases the pose on a spring */
   for (int step = 0; step < 3; step++) { float h = dt/3; for (int i = 0; i < 6; i++) { offV[i] += ((off[i] - offX[i])*520 - offV[i]*34)*h; offX[i] += offV[i]*h; } }
-  float k = aimK, spd = fminf(1, hypotf(G.velX, G.velZ)/2.6f), sway = (1 - k*.8f)*.65f, asp = fminf(1, (960.0f/544.0f)/1.5f), runK = G.runK;
-  float hip[3] = { GUN_HIP[0]*(.35f + asp*.65f), GUN_HIP[1], GUN_HIP[2] - (1 - asp)*.08f }, ads[3] = { 0, -GUN_SIGHT[0], -GUN_ADS - GUN_SIGHT[1] }, pos[3];
+  float k = aimK, spd = fminf(1, hypotf(G.velX, G.velZ)/2.6f), sway = (1 - k*.8f)*(ATT(ATT_UNDER) == 1 ? .65f : 1), asp = fminf(1, (960.0f/544.0f)/1.5f), runK = G.runK;
+  const float *sight = D->sight[ATT(ATT_SIGHT)];
+  float hip[3] = { D->hip[0]*(.35f + asp*.65f), D->hip[1], D->hip[2] - (1 - asp)*.08f }, ads[3] = { 0, -sight[0], -D->ads - sight[1] }, pos[3];
   for (int i = 0; i < 3; i++) pos[i] = lerpf(hip[i], ads[i], k) + offX[i];
   pos[0] += sinf(G.bob)*.013f*spd*sway + runK*-.035f - strafe*.006f*(1 - k) - ax*.06f*(1 - k);
   pos[1] += fabsf(cosf(G.bob))*.012f*spd*sway + sinf(T_*1.7f)*.0028f*sway - jolt*.006f*sway - runK*.035f + (G.pitch - G.cp)*.04f*(1 - k);
@@ -504,7 +629,8 @@ static void camera(float dt) {
   Mat pose = mRY(dy*u); CHAIN(pose, mRX(dp*u)); CHAIN(pose, mT(pos[0], pos[1], pos[2])); CHAIN(pose, mRY(ry - dy*u)); CHAIN(pose, mRX(rx - dp*u)); CHAIN(pose, mRZ(rz));
 
   G.gun = mmul(G.cam, pose); G.mag = mmul(G.gun, mT(magPos[0], magPos[1], magPos[2])); G.magVis = magVis;
-  G.slide = mmul(G.gun, mT(0, 0, slideZ));
+  G.slide = mmul(G.gun, mT(0, 0, slideZ)); G.pump = mmul(G.gun, mT(0, 0, pumpZ)); G.magKind = magKind;
+  G.cyl = mmul(G.gun, mT(D->cyl[0] - cylK*.042f, D->cyl[1] - cylK*.016f, D->cyl[2])); CHAIN(G.cyl, mRZ(cylK*1.1f + G.shots*1.047f));
   float p[3];
   G.handR = G.gun;
   mxp(&pose, GUN_WR, p); G.armR = mmul(G.cam, mT(p[0], p[1], p[2])); CHAIN(G.armR, mRY(ry*.3f)); CHAIN(G.armR, mRX(rx*.3f)); CHAIN(G.armR, mRZ(rz*.25f));
@@ -513,13 +639,21 @@ static void camera(float dt) {
   mxp(&hm, WRISTS[style], p); G.armL = mmul(G.cam, mT(p[0], p[1], p[2])); CHAIN(G.armL, mRY(ry*.3f)); CHAIN(G.armL, mRX(rx*.3f)); CHAIN(G.armL, mRZ(rz*.25f));
 
   G.flash *= powf(.0000005f, dt); if (G.flash < .02f) G.flash = 0;
-  float muzzle[3] = { 0, GUN_MUZZLE[0], GUN_MUZZLE[1] - .04f }; mxp(&G.gun, muzzle, G.flashPos);
+  const float *mz = D->muz[ATT(ATT_MUZZLE)]; float muzzle[3] = { 0, mz[0], mz[1] - .04f }; mxp(&G.gun, muzzle, G.flashPos);
   float aspect = 960.0f/544.0f, base = clampf(2*atanf(tanf(1)/aspect), 1.32f, 1.74f);
-  G.fov = lerpf(base, base*.87f, G.aimK);
+  G.fov = lerpf(lerpf(base, base*.87f, G.aimK), .46f, G.scoped);
+  G.torch = ATT(ATT_UNDER) == 2 && WPN->light && act.type != ACT_SWAP ? 1 : G.night && G.chest && ATT(ATT_UNDER) != 2 ? .62f : 0;
+  G.laserOn = 0;
+  if (ATT(ATT_UNDER) == 3 && G.scene != SC_DYING && G.scene != SC_OVER && (!act.type || act.type == ACT_PUMP)) {
+    float dy2, dp2; aim_angles(&dy2, &dp2); float yw = G.cy + dy2, pt = G.cp + dp2, dir[3] = { -sinf(yw)*cosf(pt), sinf(pt), -cosf(yw)*cosf(pt) };
+    Hit h = trace(G.eye, dir);
+    if (!h.miss) { G.laserOn = 1; for (int i = 0; i < 3; i++) G.laser[i] = h.p[i] + h.n[i]*.02f; }
+  }
 
-  G.looseOn = loose.life > 0;
-  if (G.looseOn) {
-    G.loose = mT(loose.p[0], loose.p[1], loose.p[2]); CHAIN(G.loose, mRY(loose.r[1])); CHAIN(G.loose, mRX(loose.r[0])); CHAIN(G.loose, mRZ(loose.r[2]));
+  G.nloose = 0;
+  for (int i = 0; i < MAXL; i++) if (loose[i].life > 0) {
+    Drop *d = &G.drop[G.nloose++]; d->kind = loose[i].kind; d->gun = loose[i].gun;
+    d->m = mT(loose[i].p[0], loose[i].p[1], loose[i].p[2]); CHAIN(d->m, mRY(loose[i].r[1])); CHAIN(d->m, mRX(loose[i].r[0])); CHAIN(d->m, mRZ(loose[i].r[2]));
   }
 }
 static void debris(float dt) {
@@ -531,23 +665,25 @@ static void debris(float dt) {
     G.parts[n++] = q;
   }
   G.nparts = n;
-  if (loose.life > 0) {
-    loose.life -= dt; loose.v[1] -= 9.8f*dt;
-    for (int k = 0; k < 3; k++) { loose.p[k] += loose.v[k]*dt; loose.r[k] += loose.s[k]*dt; }
-    if (loose.p[1] < .03f) { loose.p[1] = .03f; for (int k = 0; k < 3; k++) { loose.v[k] = 0; loose.s[k] = 0; } loose.r[0] = 1.57f; loose.r[2] = 0; }
+  for (int i = 0; i < MAXL; i++) if (loose[i].life > 0) {
+    loose[i].life -= dt; loose[i].v[1] -= 9.8f*dt;
+    for (int k = 0; k < 3; k++) { loose[i].p[k] += loose[i].v[k]*dt; loose[i].r[k] += loose[i].s[k]*dt; }
+    float rest = loose[i].kind == LOOSE_MAG ? .03f : .012f;
+    if (loose[i].p[1] < rest) { loose[i].p[1] = rest; for (int k = 0; k < 3; k++) { loose[i].v[k] = 0; loose[i].s[k] = 0; } loose[i].r[0] = 1.57f; loose[i].r[2] = 0; }
   }
 }
 
 void game_step(const Pad *pad, float dt) {
-  if (G.scene == SC_OUT) { fired = 0; return; }
+  if (G.scene == SC_OUT) return;
   G.time += dt; G.msgT -= dt; G.hurt *= powf(.12f, dt); G.station = -1;
   if (G.scene == SC_DYING || G.scene == SC_OVER) {
     G.dieT += dt; G.velX = G.velZ = 0; if (G.scene == SC_DYING && G.dieT > 2.3f) G.scene = SC_OVER;
     if (G.scene == SC_DYING) zombies_move(dt);
   } else {
     fired = 0; player(pad, dt);
+    if (G.scene == SC_HUB) for (int i = 0; i < 2; i++) G.w[i].res = GUN[G.w[i].id].res;   /* the range in the safe room never runs dry */
     if (G.scene == SC_PLAY) { if (G.mode == MODE_DMZ) dmz(pad, dt); else rounds(dt); }
-    else for (int i = 0; i < STATIONS; i++) if (hypotf(G.x - STATION_AT[i][0], G.z - STATION_AT[i][1]) < 1.6f) G.station = i;
+    else for (int i = 0; i < STATIONS; i++) if (hypotf(G.x - STATION_AT[i][0], G.z - STATION_AT[i][1]) < 1.9f) G.station = i;
   }
   camera(dt); debris(dt);
 }

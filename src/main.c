@@ -87,7 +87,7 @@ static const char *TXT_F =
 static const char *QUAD_V =
 "void main(float2 aP, out float4 pos : POSITION, out float2 v : TEXCOORD0) { v = aP*0.5 + 0.5; pos = float4(aP, 0.0, 1.0); }\n";
 static const char *LENS_F =
-"float4 main(float2 v : TEXCOORD0, uniform sampler2D tex : TEXUNIT0, uniform float4 p0, uniform float4 p1) : COLOR {\n"
+"float4 main(float2 v : TEXCOORD0, uniform sampler2D tex : TEXUNIT0, uniform float4 p0, uniform float4 p1, uniform float4 sc) : COLOR {\n"
 " float time = p0.x, asp = p0.y, hurt = p0.z, dark = p0.w; float2 blur = p1.xy, px = p1.zw;\n"
 " float2 p = v*2.0 - 1.0; float2 a = float2(p.x*asp, p.y)/sqrt(asp*asp + 1.0); float r = dot(a, a);\n"
 " float2 u = p*(1.0 + 0.56*r)/1.43*0.5 + 0.5; u.x += blur.x*(v.y - 0.5)*2.6;\n"
@@ -102,9 +102,11 @@ static const char *LENS_F =
 " c *= 1.0 - smoothstep(0.36, 0.95, r)*0.6;\n"
 " c = lerp(c, float3(0.34, 0.01, 0.0), clamp(hurt*(0.25 + 0.75*smoothstep(0.05, 0.7, r)), 0.0, 0.85)); c *= 1.0 - dark;\n"
 " float2 e = abs(u - 0.5)*2.0; c *= (1.0 - smoothstep(0.955, 1.005, max(e.x, e.y)))*(1.0 - smoothstep(0.93, 1.02, r));\n"
+" float d = length(float2(p.x*asp, p.y)); c *= 1.0 - smoothstep(0.8, 0.83, d)*sc.x;\n"
+" float ln = min(step(abs(p.y), 0.006) + step(abs(p.x), 0.0035), 1.0); c *= 1.0 - ln*sc.x*step(0.035, d)*0.8;\n"
 " return float4(c, 1.0); }\n";
 
-typedef struct { GLuint p; GLint vp[4], m[3], opt, amb, dirCol, ldir, eye, torchPos, torchDir, flashPos, fogCol, p0, p1; } Prog;
+typedef struct { GLuint p; GLint vp[4], m[3], opt, amb, dirCol, ldir, eye, torchPos, torchDir, flashPos, fogCol, p0, p1, sc; } Prog;
 static Prog lit, fx, txt, lens;
 /* the shader compiler's own messages go to the log */
 static void compiler_log(const char *msg, shark_log_level level, int line) {
@@ -126,7 +128,7 @@ static Prog program(const char *vs, const char *fs, const char **attrs, int n) {
   for (int i = 0; i < 4; i++) P.vp[i] = glGetUniformLocation(P.p, vpn[i]);
   for (int i = 0; i < 3; i++) P.m[i] = glGetUniformLocation(P.p, mn[i]);
 #define U(f) P.f = glGetUniformLocation(P.p, #f)
-  U(opt); U(amb); U(dirCol); U(ldir); U(eye); U(torchPos); U(torchDir); U(flashPos); U(fogCol); U(p0); U(p1);
+  U(opt); U(amb); U(dirCol); U(ldir); U(eye); U(torchPos); U(torchDir); U(flashPos); U(fogCol); U(p0); U(p1); U(sc);
   return P;
 }
 static void set_rows(const GLint *loc, const Mat *m, int rows) {
@@ -177,7 +179,7 @@ static void pointers(int first) {
 static void attribs(int n) { for (int i = 0; i < 6; i++) if (i < n) glEnableVertexAttribArray(i); else glDisableVertexAttribArray(i); }
 static float *probe[2][2];   /* [map][day or night] */
 static void light_from_probe(float x, float z, float lift_amb, float lift_dir) {
-  int g = G.level ? 128 : 64; float size = LEVELS[G.level].n*3.0f;
+  int g = G.level == 1 ? 128 : 64; float size = LEVELS[G.level].n*3.0f;
   int i = (int)(x/size*g), j = (int)(z/size*g); i = i < 0 ? 0 : i >= g ? g-1 : i; j = j < 0 ? 0 : j >= g ? g-1 : j;
   const float *p = probe[G.level][G.night] + (j*g + i)*9;
   v3(lit.amb, p[0]*(lift_amb ? 1.15f : 1) + lift_amb, p[1]*(lift_amb ? 1.15f : 1) + lift_amb, p[2]*(lift_amb ? 1.15f : 1) + lift_amb);
@@ -222,13 +224,15 @@ static void ribbon(const float *a, const float *b, float wa, float wb, const flo
   const float u1[4][2] = {{1,0},{0,0},{0,.55f},{1,.55f}}, u2[4][2] = {{0,0},{1,0},{1,.55f},{0,.55f}};
   fx_quad(p, u1, c); fx_quad(r, u2, c);
 }
-static void flush(const Prog *P, const Mat *vp, int additive) {
-  if (!nfx) return;
+static void flush_list(const Prog *P, const Mat *vp, int additive, const float *v, int count) {
+  if (!count) return;
   glUseProgram(P->p); set_rows(P->vp, vp, 4); glBindBuffer(GL_ARRAY_BUFFER, 0); attribs(3);
-  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 36, fxv); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 36, fxv+3); glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 36, fxv+5);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 36, v); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 36, v+3); glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 36, v+5);
   glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
-  glDrawArrays(GL_TRIANGLES, 0, nfx); glDepthMask(GL_TRUE); glDisable(GL_BLEND); nfx = 0;
+  glDrawArrays(GL_TRIANGLES, 0, count); glDepthMask(GL_TRUE); glDisable(GL_BLEND);
 }
+static void flush(const Prog *P, const Mat *vp, int additive) { flush_list(P, vp, additive, fxv, nfx); nfx = 0; }
+static float txv[9000*9]; static int ntx;
 static void text(float x, float y, float size, const float *col, const char *s) {
   if (size < 16) size = 16;   /* anything smaller is hard to read on the Vita's screen */
   float cw = size*.6f, w = floorf(size*13/16 + .5f), h = floorf(size*20/16 + .5f), shadow[4] = { 0, 0, 0, col[3]*.85f };
@@ -240,7 +244,8 @@ static void text(float x, float y, float size, const float *col, const char *s) 
     for (int pass = 0; pass < 2; pass++) {   /* a dark copy underneath keeps it readable on bright walls */
       float px = floorf(x + .5f) + (pass ? 0 : 2), py = y + (pass ? 0 : 2);
       float p[4][3] = {{px,py,0},{px+w,py,0},{px+w,py+h,0},{px,py+h,0}};
-      fx_quad(p, uv, pass ? col : shadow);
+      static const int order[6] = {0,1,2,0,2,3};
+      for (int i = 0; i < 6 && ntx < 9000; i++) { int k = order[i]; float *o = txv + ntx++*9; o[0] = p[k][0]; o[1] = p[k][1]; o[2] = 0; o[3] = uv[k][0]; o[4] = uv[k][1]; memcpy(o+5, pass ? col : shadow, 16); }
     }
   }
 }
@@ -294,7 +299,7 @@ static void draw_bits(const Mat *vp) {
   for (int i = 0; i < G.nparts; i++) if (G.parts[i].add) { const Part *q = &G.parts[i]; sprite(q->p, q->s, q->c, right, up); }
   flush(&fx, vp, 1);
 }
-static const float STATION_COL[STATIONS][3] = { { .35f, 1, .3f }, { 1, .45f, .12f }, { .3f, .55f, 1 }, { 1, .85f, .2f } };
+static const float STATION_COL[STATIONS][3] = { { .35f, 1, .3f }, { 1, .45f, .12f }, { .3f, .55f, 1 }, { 1, .85f, .2f }, { .4f, .95f, 1 } };
 static void draw_stations(const Mat *vp) {
   for (int i = 0; i < STATIONS; i++) {
     float x = STATION_AT[i][0], z = STATION_AT[i][1], near = G.station == i ? 1.6f : 1;
@@ -330,8 +335,6 @@ static void minimap(float ox, float oy) {
   box2d(x - 3, y - 3, 6, 6, white);
   flush(&fx, &(Mat){{ 2.0f/SCR_W,0,0,0, 0,-2.0f/SCR_H,0,0, 0,0,1,0, -1,1,0,1 }}, 0);
 }
-static void load_stash(void) { FILE *f = fopen("ux0:data/chestcam/save.txt", "r"); if (f) { if (fscanf(f, "%d", &G.stash) != 1) G.stash = 0; fclose(f); } }
-static void save_stash(void) { sceIoMkdir("ux0:data/chestcam", 0777); FILE *f = fopen("ux0:data/chestcam/save.txt", "w"); if (f) { fprintf(f, "%d\n", G.stash); fclose(f); } }
 static void centred(float x, float y, float size, const float *col, const char *s) { text(x - strlen(s)*size*.3f, y, size, col, s); }
 /* where a point in the world ends up on screen, allowing for the curve of the lens */
 static int on_screen(const Mat *vp, const float *p, int lensOn, float *sx, float *sy) {
@@ -349,11 +352,192 @@ static void panel(float x, float y, float w, float h, const float *col) {   /* a
   float at[3] = { x, y, 0 }, r[3] = { w/h, 0, 0 }, u[3] = { 0, 1, 0 }; sprite(at, h, col, r, u);
 }
 
+/* ---------------- guns and hands ---------------- */
+typedef struct { Mesh body, bodyx, slide, mag, magx, cyl, pump, s[4], m[3], u[4]; } GunModel;
+static GunModel gm[GUNS]; static Mesh caseM, shellM, loaderM;
+static const char *GUN_KEY[GUNS] = { "carbine", "smg", "shotgun", "marksman", "pistol", "revolver" };
+static Mesh gun_part(int g, const char *part) {   /* a piece the gun does not have comes back empty */
+  char name[48], path[96]; snprintf(name, sizeof name, "g_%s_%s", GUN_KEY[g], part); snprintf(path, sizeof path, "app0:data/%s.mesh", name);
+  Mesh none; memset(&none, 0, sizeof none);
+  return exists(path) ? mesh(name, 0) : none;
+}
+static void load_guns(void) {
+  for (int g = 0; g < GUNS; g++) {
+    GunModel *M = &gm[g]; char p[8];
+    M->body = gun_part(g, "body"); M->bodyx = gun_part(g, "bodyx"); M->slide = gun_part(g, "slide"); M->mag = gun_part(g, "mag"); M->magx = gun_part(g, "magx"); M->cyl = gun_part(g, "cyl"); M->pump = gun_part(g, "pump");
+    for (int i = 0; i < 4; i++) { snprintf(p, sizeof p, "s%d", i); M->s[i] = gun_part(g, p); snprintf(p, sizeof p, "u%d", i); M->u[i] = gun_part(g, p); }
+    for (int i = 0; i < 3; i++) { snprintf(p, sizeof p, "m%d", i); M->m[i] = gun_part(g, p); }
+  }
+  caseM = mesh("case", 0); shellM = mesh("shell", 0); loaderM = mesh("loader", 0);
+}
+/* everything on the weapon except what is in the magazine well */
+static void draw_gun(int g, const Mat *body, const Mat *slide, const Mat *cyl, const Mat *pump) {
+  const int *att = G.load.att[g]; const GunModel *M = &gm[g];
+  draw(att[ATT_MAG] && M->bodyx.nblock ? &M->bodyx : &M->body, body, NULL, 0); draw(&M->slide, slide, NULL, 0);
+  draw(&M->s[att[ATT_SIGHT]], g == GUN_PISTOL ? slide : body, NULL, 0); draw(&M->m[att[ATT_MUZZLE]], body, NULL, 0); draw(&M->u[att[ATT_UNDER]], body, NULL, 0);
+  draw(&M->pump, pump, NULL, 0); draw(&M->cyl, cyl, NULL, 0);
+}
+static const Mesh *gun_mag(int g) { return G.load.att[g][ATT_MAG] && gm[g].magx.nblock ? &gm[g].magx : &gm[g].mag; }
+/* a whole gun sitting still, for the bench and the menu */
+static void draw_still(int g, const Mat *at) {
+  Mat cyl = mmul(*at, mT(GUN[g].cyl[0], GUN[g].cyl[1], GUN[g].cyl[2])), mag = mmul(*at, mT(GUN[g].well[0], GUN[g].well[1], GUN[g].well[2]));
+  draw_gun(g, at, at, &cyl, at);
+  if (g != GUN_SHOTGUN && g != GUN_REVOLVER) draw(gun_mag(g), &mag, NULL, 0);
+}
+
+/* ---------------- menus ---------------- */
+enum { M_NONE, M_TITLE, M_PAUSE, M_SETTINGS, M_CONTROLS, M_BENCH };
+static int menu = M_TITLE, row = 0, lensOn = 1, volume = 80;
+static const char *SLOT_NAME[4] = { "SIGHT", "MUZZLE", "UNDER BARREL", "MAGAZINE" };
+static const char *ATT_NAME[4][4] = { { "IRON", "RED DOT", "HOLO", "3X SCOPE" }, { "NONE", "SUPPRESSOR", "COMPENSATOR", "" }, { "NONE", "FOREGRIP", "FLASHLIGHT", "LASER" }, { "STANDARD", "EXTENDED", "", "" } };
+static const int ATT_COUNT[4] = { 4, 3, 4, 2 };
+#define BENCH_ROWS 11   /* primary and its four parts, sidearm and its four parts, done */
+
+static void load_save(void) {
+  FILE *f = fopen("ux0:data/chestcam/save.txt", "r"); if (!f) return;
+  if (fscanf(f, "%d", &G.stash) != 1) G.stash = 0;
+  int night, hard, sens, shake, lens_, vol, prim, side_;
+  if (fscanf(f, "%d %d %d %d %d %d %d %d", &night, &hard, &sens, &shake, &lens_, &vol, &prim, &side_) == 8) {
+    G.night = !!night; G.hard = !!hard; G.sens = (sens < 50 ? 50 : sens > 200 ? 200 : sens)/100.0f; G.shakeAmt = (shake < 0 ? 0 : shake > 150 ? 150 : shake)/100.0f;
+    lensOn = !!lens_; volume = vol < 0 ? 0 : vol > 100 ? 100 : vol;
+    if (prim >= 0 && prim < NPRIMARY) G.load.prim = prim;
+    if (side_ >= NPRIMARY && side_ < GUNS) G.load.side = side_;
+    for (int g = 0; g < GUNS; g++) for (int k = 0; k < 4; k++) { int v; if (fscanf(f, "%d", &v) == 1 && v >= 0 && v < ATT_COUNT[k] && (GUN[g].allow[k] >> v & 1)) G.load.att[g][k] = v; }
+  }
+  fclose(f);
+}
+static void save(void) {
+  sceIoMkdir("ux0:data/chestcam", 0777);
+  FILE *f = fopen("ux0:data/chestcam/save.txt", "w"); if (!f) return;
+  fprintf(f, "%d\n%d %d %d %d %d %d %d %d\n", G.stash, G.night, G.hard, (int)(G.sens*100 + .5f), (int)(G.shakeAmt*100 + .5f), lensOn, volume, G.load.prim, G.load.side);
+  for (int g = 0; g < GUNS; g++) fprintf(f, "%d %d %d %d\n", G.load.att[g][0], G.load.att[g][1], G.load.att[g][2], G.load.att[g][3]);
+  fclose(f);
+}
+
+enum { I_RESUME, I_RESTART, I_SETTINGS, I_CONTROLS, I_LEAVE };
+static int pause_items(int *id) {
+  int n = 0; id[n++] = I_RESUME;
+  if (G.scene != SC_HUB) id[n++] = I_RESTART;
+  id[n++] = I_SETTINGS; id[n++] = I_CONTROLS;
+  if (G.scene != SC_HUB) id[n++] = I_LEAVE;
+  return n;
+}
+static void click(float rate) { plat_sound(SND_DRY, .35f, rate, NULL, 0); }
+static void restart(void) { if (G.mode == MODE_DMZ) game_dmz(); else game_zombies(); }
+static void cycle(int *v, int count, int allow, int dir) { for (int i = 0; i < count; i++) { *v = (*v + dir + count) % count; if (allow >> *v & 1) return; } }
+
+/* one press of the d-pad, a stick push, X or Circle, while a menu is open */
+static void menu_input(int up, int down, int left, int right, int ok, int back, int start) {
+  int dir = right - left, move = down - up;
+  if (menu == M_TITLE) { if (ok || start) { menu = M_NONE; game_hub(); click(1); } return; }
+  if (menu == M_PAUSE) {
+    int id[6], n = pause_items(id);
+    if (move) { row = (row + move + n) % n; click(1.4f); }
+    if (back || start) { menu = M_NONE; click(.8f); return; }
+    if (!ok) return;
+    click(1);
+    switch (id[row]) {
+      case I_RESUME: menu = M_NONE; break;
+      case I_RESTART: menu = M_NONE; restart(); break;
+      case I_SETTINGS: menu = M_SETTINGS; row = 0; break;
+      case I_CONTROLS: menu = M_CONTROLS; row = 0; break;
+      case I_LEAVE: menu = M_NONE; game_hub(); break;
+    }
+  } else if (menu == M_SETTINGS) {
+    if (move) { row = (row + move + 5) % 5; click(1.4f); }
+    if (back || start || (ok && row == 4)) { menu = M_PAUSE; row = 0; save(); click(.8f); return; }
+    if (ok && row == 2) dir = 1;
+    if (!dir) return;
+    click(1.2f);
+    if (row == 0) { G.sens += dir*.1f; G.sens = G.sens < .5f ? .5f : G.sens > 2 ? 2 : G.sens; }
+    else if (row == 1) { G.shakeAmt += dir*.25f; G.shakeAmt = G.shakeAmt < 0 ? 0 : G.shakeAmt > 1.5f ? 1.5f : G.shakeAmt; }
+    else if (row == 2) lensOn = !lensOn;
+    else if (row == 3) { volume += dir*10; volume = volume < 0 ? 0 : volume > 100 ? 100 : volume; audio_volume(volume/100.0f); }
+  } else if (menu == M_CONTROLS) {
+    if (ok || back || start) { menu = M_PAUSE; row = 0; click(.8f); }
+  } else if (menu == M_BENCH) {
+    if (move) { row = (row + move + BENCH_ROWS) % BENCH_ROWS; click(1.4f); }
+    if (back || start || (ok && row == BENCH_ROWS - 1)) { menu = M_NONE; game_rearm(); save(); plat_sound(SND_SEAT, .6f, 1.3f, NULL, 0); return; }
+    if (ok) dir = 1;
+    if (!dir || row == BENCH_ROWS - 1) return;
+    int second = row >= 5, k = row % 5, *gun = second ? &G.load.side : &G.load.prim;
+    if (k == 0) { if (second) *gun = *gun == GUN_PISTOL ? GUN_REVOLVER : GUN_PISTOL; else *gun = (*gun + dir + NPRIMARY) % NPRIMARY; }
+    else cycle(&G.load.att[*gun][k-1], ATT_COUNT[k-1], GUN[*gun].allow[k-1], dir);
+    click(1.2f);
+  }
+}
+
+static const float WHITE[4] = {1,1,1,.92f}, RED[4] = {1,.25f,.2f,1}, DIM[4] = {1,1,1,.6f}, AMBER[4] = {1,.78f,.3f,1}, GREEN[4] = {.5f,1,.45f,1}, INK[4] = {.02f,.03f,.03f,.82f}, BAR[4] = {.35f,.75f,.35f,.45f};
+static Mat ortho = {{ 2.0f/SCR_W,0,0,0, 0,-2.0f/SCR_H,0,0, 0,0,1,0, -1,1,0,1 }};
+static void item(float x, float y, float w, int on, const char *name, const char *value) {
+  if (on) { box2d(x, y - 6, w, 32, BAR); box2d(x, y - 6, 4, 32, GREEN); }
+  text(x + 16, y, 20, on ? WHITE : DIM, name);
+  if (value) { char s[48]; snprintf(s, sizeof s, on ? "< %s >" : "%s", value); text(x + w - 14 - strlen(s)*12, y, 20, on ? AMBER : DIM, s); }
+}
+/* the solid shapes of the open menu; the words go on top in a second pass */
+static void draw_menu(int words) {
+  char s[96];
+#define PANEL(x, y, w, h) do { if (!words) box2d(x, y, w, h, INK); } while (0)
+#define ROW(x, y, w, i, name, value) do { if (words) { if (row == (i)) { text((x) + 16, y, 20, WHITE, name); } else text((x) + 16, y, 20, DIM, name); \
+    const char *v_ = value; if (v_) { char t_[48]; snprintf(t_, sizeof t_, row == (i) ? "< %s >" : "%s", v_); text((x) + (w) - 14 - strlen(t_)*12, y, 20, row == (i) ? AMBER : DIM, t_); } } \
+    else if (row == (i)) { box2d(x, (y) - 6, w, 32, BAR); box2d(x, (y) - 6, 4, 32, GREEN); } } while (0)
+  if (menu == M_TITLE) {
+    PANEL(220, 150, 520, 230);
+    if (words) { centred(480, 180, 64, WHITE, "CHEST CAM"); centred(480, 266, 24, GREEN, "ZOMBIES  -  DMZ"); centred(480, 332, 24, AMBER, "PRESS X TO START"); }
+  } else if (menu == M_PAUSE) {
+    static const char *name[5] = { "RESUME", "RESTART RUN", "SETTINGS", "CONTROLS", "BACK TO SAFE ROOM" };
+    int id[6], n = pause_items(id);
+    PANEL(0, 0, 420, SCR_H);
+    if (words) { text(40, 50, 44, WHITE, "PAUSED"); }
+    for (int i = 0; i < n; i++) ROW(24, 140 + i*44, 372, i, name[id[i]], (const char*)NULL);
+    if (words) {
+      if (G.scene != SC_HUB && G.mode == MODE_DMZ) { snprintf(s, sizeof s, "LOOT $%d  - LOST IF YOU LEAVE", G.loot); text(40, 400, 16, AMBER, s); }
+      else if (G.scene != SC_HUB) { snprintf(s, sizeof s, "ROUND %d   KILLS %d   SCORE %d", G.round, G.kills, G.score); text(40, 400, 16, AMBER, s); }
+      for (int i = 0; i < 2; i++) { snprintf(s, sizeof s, "%s  %d / %d", GUN[G.w[i].id].name, G.w[i].ammo, G.w[i].res); text(40, 430 + i*24, 16, i == G.slot ? WHITE : DIM, s); }
+      text(40, SCR_H - 34, 16, DIM, "X SELECT   CIRCLE RESUME");
+    }
+  } else if (menu == M_SETTINGS) {
+    PANEL(0, 0, 520, SCR_H);
+    if (words) text(40, 50, 36, WHITE, "SETTINGS");
+    snprintf(s, sizeof s, "%d%%", (int)(G.sens*100 + .5f)); ROW(24, 140, 470, 0, "LOOK SPEED", s);
+    snprintf(s, sizeof s, "%d%%", (int)(G.shakeAmt*100 + .5f)); ROW(24, 184, 470, 1, "CAMERA SHAKE", s);
+    ROW(24, 228, 470, 2, "LENS EFFECT", lensOn ? "ON" : "OFF");
+    snprintf(s, sizeof s, "%d%%", volume); ROW(24, 272, 470, 3, "VOLUME", s);
+    ROW(24, 340, 470, 4, "BACK", (const char*)NULL);
+    if (words) text(40, SCR_H - 34, 16, DIM, "LEFT / RIGHT CHANGE   CIRCLE BACK");
+  } else if (menu == M_CONTROLS) {
+    static const char *t[][2] = { {"LEFT STICK", "MOVE, FORWARD TO RUN"}, {"RIGHT STICK", "LOOK"}, {"R", "FIRE"}, {"L", "AIM"}, {"SQUARE", "RELOAD"}, {"TRIANGLE", "SWAP GUN"}, {"CIRCLE", "SLIDE"}, {"X", "USE, HOLD TO SEARCH"}, {"D-PAD UP", "FLASHLIGHT"}, {"START", "PAUSE"} };
+    PANEL(160, 30, 640, 484);
+    if (words) { centred(480, 52, 36, WHITE, "CONTROLS"); for (int i = 0; i < 10; i++) { text(210, 112 + i*34, 20, AMBER, t[i][0]); text(420, 112 + i*34, 20, WHITE, t[i][1]); } centred(480, 472, 16, DIM, "X OR CIRCLE  BACK"); }
+  } else if (menu == M_BENCH) {
+    PANEL(0, 0, 440, SCR_H);
+    if (words) text(28, 22, 30, WHITE, "GUN BENCH");
+    int y = 70;
+    for (int i = 0; i < BENCH_ROWS; i++) {
+      if (i == BENCH_ROWS - 1) { ROW(16, y + 10, 408, i, "DONE", (const char*)NULL); break; }
+      int second = i >= 5, k = i % 5, g = second ? G.load.side : G.load.prim;
+      if (k == 0) ROW(16, y, 408, i, second ? "SIDEARM" : "PRIMARY", GUN[g].name);
+      else ROW(16, y, 408, i, SLOT_NAME[k-1], ATT_NAME[k-1][G.load.att[g][k-1]]);
+      y += 39; if (i == 4) y += 14;
+    }
+    /* how the gun being looked at measures up */
+    int g = row >= 5 && row < BENCH_ROWS - 1 ? G.load.side : G.load.prim; const GunDef *d = &GUN[g]; const int *a = G.load.att[g];
+    float bars[4] = { d->dmg*d->pellets/171, .072f/d->rate, 1 - d->kick*(a[ATT_MUZZLE] == 2 ? .68f : 1)*(a[ATT_UNDER] == 1 ? .72f : 1)/2.7f, gun_cap(g)/45.0f };
+    static const char *bn[4] = { "DAMAGE", "FIRE RATE", "CONTROL", "CAPACITY" };
+    PANEL(470, 370, 470, 150);
+    for (int i = 0; i < 4; i++) {
+      float v = bars[i] < .03f ? .03f : bars[i] > 1 ? 1 : bars[i];
+      if (words) text(490, 388 + i*30, 16, DIM, bn[i]); else { float back[4] = {1,1,1,.15f}; box2d(630, 392 + i*30, 290, 10, back); box2d(630, 392 + i*30, 290*v, 10, GREEN); }
+    }
+    if (words) { centred(705, 40, 30, WHITE, d->name); text(28, SCR_H - 30, 16, DIM, "LEFT / RIGHT CHANGE   CIRCLE DONE"); }
+  }
+}
+
 int main(void) {
   scePowerSetArmClockFrequency(444); scePowerSetBusClockFrequency(222);
   scePowerSetGpuClockFrequency(222); scePowerSetGpuXbarClockFrequency(166);
   sceIoRemove("ux0:data/chestcam/log.txt");
-  logf_("Chest Cam", "test build 6");
+  logf_("Chest Cam", "test build 7");
   int shacc = exists("ur0:data/libshacccg.suprx") || exists("ur0:data/external/libshacccg.suprx");
   logf_("libshacccg.suprx:", shacc ? "found" : "MISSING");
   if (!shacc) { logf_("stopping:", "install libshacccg.suprx in ur0:data/ first"); sceKernelDelayThread(500000); sceKernelExitProcess(0); }
@@ -374,9 +558,9 @@ int main(void) {
 
   GLuint tFloor = texture("t_floor.rgba",512,512,1), tWall = texture("t_wall.rgba",512,512,1), tCeil = texture("t_ceil.rgba",512,512,1),
          tWood = texture("t_wood.rgba",512,512,1), tGrain = texture("t_grain.rgba",256,256,1), tFont = texture("font.rgba",1024,512,0);
-  struct { GLuint lmFloor[2], lmWall[2]; Mesh wall, floor, ceil, detail, column, wood, other, glow[2]; } maps[2];
-  for (int i = 0; i < 2; i++) {
-    const char *pre = i ? "b_" : ""; char name[48]; int width = LEVELS[i].n*3, lm = i ? 512 : 384;
+  struct { GLuint lmFloor[2], lmWall[2]; Mesh wall, floor, ceil, detail, column, wood, other, glow[2]; } maps[3];
+  for (int i = 0; i < 3; i++) {
+    const char *pre = i == 1 ? "b_" : i == 2 ? "s_" : ""; char name[48]; int width = LEVELS[i].n*3, lm = i == 1 ? 512 : 384;
 #define F(x) (snprintf(name, sizeof name, "%s%s", pre, x), name)
     for (int n = 0; n < 2; n++) {
       maps[i].lmFloor[n] = texture(F(n ? "lm_floor_night.rgba" : "lm_floor_day.rgba"), lm, lm, 0);
@@ -387,11 +571,11 @@ int main(void) {
     maps[i].wall = mesh(F("wall"), 0); maps[i].floor = mesh(F("floor"), 0); maps[i].ceil = mesh(F("ceil"), 0);
     maps[i].detail = mesh(F("detail"), width); maps[i].column = mesh(F("column"), width); maps[i].wood = mesh(F("props_wood"), width); maps[i].other = mesh(F("props_other"), width);
   }
-  Mesh gunBody = mesh("gun_body",0), gunSlide = mesh("gun_slide",0), gunMag = mesh("gun_mag",0),
-       handR = mesh("hand_r",0), armR = mesh("arm_r",0), pkAmmo = mesh("pk_ammo",0), pkHealth = mesh("pk_health",0);
-  static const char *hands[4] = { "wrap", "mag", "slap", "pinch" }, *parts[7] = { "hips", "torso", "head", "upper", "fore", "thigh", "shin" };
-  Mesh handL[4], armL[4];
-  for (int i = 0; i < 4; i++) { char name[32]; snprintf(name, sizeof name, "h_%s", hands[i]); handL[i] = mesh(name, 0); snprintf(name, sizeof name, "a_%s", hands[i]); armL[i] = mesh(name, 0); }
+  Mesh handR = mesh("hand_r",0), armR = mesh("arm_r",0), pkAmmo = mesh("pk_ammo",0), pkHealth = mesh("pk_health",0);
+  static const char *hands[5] = { "wrap", "mag", "slap", "pinch", "under" }, *parts[7] = { "hips", "torso", "head", "upper", "fore", "thigh", "shin" };
+  Mesh handL[5], armL[5];
+  for (int i = 0; i < 5; i++) { char name[32]; snprintf(name, sizeof name, "h_%s", hands[i]); handL[i] = mesh(name, 0); snprintf(name, sizeof name, "a_%s", hands[i]); armL[i] = mesh(name, 0); }
+  load_guns();
   for (int z = 0; z < ZKINDS; z++) for (int i = 0; i < 7; i++) { char name[32]; snprintf(name, sizeof name, "z%d_%s", z, parts[i]); zmesh[z][i] = mesh(name, 0); }
   int bytes; short *pcm = load("sounds.pcm", &bytes);
   step("starting sound"); audio_init(pcm);
@@ -409,35 +593,36 @@ int main(void) {
   step("ready to draw");
   int frame = 0;
 #define TRACE(x) do { if (frame < 2) step(x); } while (0)
-  G.night = 1; G.chest = 1; load_stash(); game_hub();
-  int title = 1, paused = 0;
-  SceUInt64 last = sceKernelGetProcessTimeWide(); unsigned before = 0; int lensOn = 1; float fps = 30;
+  game_defaults(); load_save(); audio_volume(volume/100.0f); game_hub();
+  SceUInt64 last = sceKernelGetProcessTimeWide(); unsigned before = 0, stickBefore = 0; float fps = 30, spin = 0;
   for (;;) {
     SceCtrlData c; sceCtrlPeekBufferPositive(0, &c, 1);
     unsigned hit = c.buttons & ~before; before = c.buttons;
+    unsigned stick = (c.ly < 50) | (c.ly > 205) << 1 | (c.lx < 50) << 2 | (c.lx > 205) << 3, push = stick & ~stickBefore; stickBefore = stick;
 #define AXIS(v) (fabsf(((v) - 128)/127.0f) < .15f ? 0 : ((v) - 128)/127.0f)
     Pad pad = { AXIS(c.lx), AXIS(c.ly), AXIS(c.rx), AXIS(c.ry), !!(c.buttons & SCE_CTRL_RTRIGGER), !!(c.buttons & SCE_CTRL_LTRIGGER),
-                !!(c.buttons & SCE_CTRL_CIRCLE), !!(c.buttons & SCE_CTRL_SQUARE), !!(c.buttons & SCE_CTRL_CROSS) };
-    if (hit & SCE_CTRL_UP) G.chest = !G.chest;
-    if (hit & SCE_CTRL_SELECT) lensOn = !lensOn;
-    if (title) {
-      if (hit & (SCE_CTRL_CROSS | SCE_CTRL_START)) { title = 0; game_hub(); }
-    } else if (paused) {
-      if (hit & (SCE_CTRL_CROSS | SCE_CTRL_START)) paused = 0;
-      else if (hit & SCE_CTRL_CIRCLE) { paused = 0; game_hub(); }
+                !!(c.buttons & SCE_CTRL_CIRCLE), !!(c.buttons & SCE_CTRL_SQUARE), !!(c.buttons & SCE_CTRL_CROSS), !!(c.buttons & SCE_CTRL_TRIANGLE), !!(c.buttons & SCE_CTRL_UP) };
+    int frozen = menu != M_NONE;
+    if (menu != M_NONE) {
+      menu_input((hit & SCE_CTRL_UP) || (push & 1), (hit & SCE_CTRL_DOWN) || (push & 2), (hit & SCE_CTRL_LEFT) || (push & 4), (hit & SCE_CTRL_RIGHT) || (push & 8),
+                 !!(hit & SCE_CTRL_CROSS), !!(hit & SCE_CTRL_CIRCLE), !!(hit & SCE_CTRL_START));
     } else if (G.scene == SC_OVER || G.scene == SC_OUT) {
-      if (hit & SCE_CTRL_CROSS) { if (G.mode == MODE_DMZ) game_dmz(); else game_zombies(); } else if (hit & SCE_CTRL_CIRCLE) game_hub();
-    } else if (hit & SCE_CTRL_START) paused = 1;
+      if (hit & SCE_CTRL_CROSS) restart(); else if (hit & SCE_CTRL_CIRCLE) game_hub();
+    } else if (hit & SCE_CTRL_START) { menu = M_PAUSE; row = 0; frozen = 1; click(1); }
     else if ((hit & SCE_CTRL_CROSS) && G.scene == SC_HUB && G.station >= 0) {
-      if (G.station == 0) game_zombies(); else if (G.station == 1) G.hard = !G.hard; else if (G.station == 2) G.night = !G.night; else game_dmz();
+      if (G.station == 0) game_zombies(); else if (G.station == 3) game_dmz();
+      else if (G.station == 4) { menu = M_BENCH; row = 0; frozen = 1; }
+      else { if (G.station == 1) G.hard = !G.hard; else G.night = !G.night; save(); }
       plat_sound(SND_SEAT, .6f, 1.3f, NULL, 0);
     }
     SceUInt64 now = sceKernelGetProcessTimeWide(); float dt = (now - last)/1000000.0f; last = now;
     fps += (1/(dt > .001f ? dt : .001f) - fps)*.05f;
-    if (!paused && !title) game_step(&pad, dt > .05f ? .05f : dt);
-    else if (title) { Pad still = {0}; game_step(&still, dt > .05f ? .05f : dt); }
+    if (dt > .05f) dt = .05f;
+    spin += dt;
+    if (menu == M_TITLE) { Pad still = {0}; game_step(&still, dt); }
+    else if (!frozen && menu == M_NONE) game_step(&pad, dt);
 
-    if (G.banked) { save_stash(); G.banked = 0; }
+    if (G.banked) { save(); G.banked = 0; }
     int lv = G.level, n = G.night; const float *fog = n ? FOG_NIGHT : FOG_DAY, *amb = n ? AMB_NIGHT : AMB_DAY;
     float aspect = 960.0f/544.0f, gfov = 2*atanf(tanf(.73f)/aspect); gfov = gfov < .95f ? .95f : gfov > 1.25f ? 1.25f : gfov;
     Mat VP = mmul(mpersp(G.fov, aspect, .05f, 70), G.view), gunVP = mmul(mpersp(gfov, aspect, .008f, 5), G.view);
@@ -451,7 +636,7 @@ int main(void) {
     v3(lit.eye, G.eye[0], G.eye[1], G.eye[2]); v3(lit.fogCol, fog[0], fog[1], fog[2]);
     v3(lit.torchPos, G.eye[0] + fwd[0]*.25f, G.eye[1] + fwd[1]*.25f, G.eye[2] + fwd[2]*.25f); v3(lit.torchDir, fwd[0], fwd[1], fwd[2]);
     v3(lit.flashPos, G.flashPos[0], G.flashPos[1], G.flashPos[2]);
-    float torch = G.night && G.chest ? .62f : 0;
+    float torch = G.torch;
     v3(lit.amb, amb[0], amb[1], amb[2]); v3(lit.dirCol, 0, 0, 0); v3(lit.ldir, 0, 1, 0);
     v4(lit.opt, 1, torch, G.flash*2.4f, 0);
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, maps[lv].lmWall[n]); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tWall); draw(&maps[lv].wall, NULL, &VP, 0);
@@ -479,8 +664,21 @@ int main(void) {
         Mat m = mmul(mT(cr->x, 0, cr->z), mS(2.1f)); light_from_probe(cr->x, cr->z, cr->open ? 0 : .08f, .05f); draw(&pkAmmo, &m, NULL, 0);
       }
     }
+    glUseProgram(lit.p); attribs(6); v4(lit.opt, 0, torch, G.flash*2.4f, 0); glBindTexture(GL_TEXTURE_2D, tGrain);
+    if (G.scene == SC_HUB) for (int g = 0; g < GUNS; g++) {   /* the weapons laid out on the bench */
+      Mat at = mmul(mT(g & 1 ? 3.95f : 3.45f, .945f, 11.3f + (g/2)*2.2f + .2f), mRZ(1.5708f)); light_from_probe(4, 13.5f, .08f, .1f); draw_still(g, &at);
+    }
+    for (int i = 0; i < G.nloose; i++) {
+      const Drop *d = &G.drop[i]; light_from_probe(d->m.m[12], d->m.m[14], .08f, .08f);
+      draw(d->kind == LOOSE_MAG ? gun_mag(d->gun) : d->kind == LOOSE_CASE ? &caseM : d->kind == LOOSE_SHELL ? &shellM : &loaderM, &d->m, NULL, 0);
+    }
     draw_bits(&VP);
     if (G.mode == MODE_DMZ && G.scene != SC_HUB) draw_markers(&VP);
+    if (G.laserOn) {
+      float right[3] = { G.cam.m[0], G.cam.m[1], G.cam.m[2] }, up[3] = { G.cam.m[4], G.cam.m[5], G.cam.m[6] }, halo[4] = { 1, .05f, .02f, .55f }, core[4] = { 1, .45f, .35f, 1 };
+      float d = hypotf(G.laser[0] - G.eye[0], G.laser[2] - G.eye[2]), sz = .012f + d*.0022f;
+      sprite(G.laser, sz*2.6f, halo, right, up); sprite(G.laser, sz, core, right, up); flush(&fx, &VP, 1);
+    }
     if (G.scene == SC_HUB) draw_stations(&VP);
     TRACE("drew warehouse");
     /* light shafts */
@@ -495,13 +693,21 @@ int main(void) {
     glClear(GL_DEPTH_BUFFER_BIT); glUseProgram(lit.p); attribs(6); set_rows(lit.vp, &gunVP, 4);
     light_from_probe(G.x, G.z, n ? .065f : .1f, n ? .13f : .22f);
     v4(lit.opt, 0, 0, G.flash*1.3f, 0); glBindTexture(GL_TEXTURE_2D, tGrain);
-    draw(&gunBody, &G.gun, NULL, 0); draw(&gunSlide, &G.slide, NULL, 0); if (G.magVis) draw(&gunMag, &G.mag, NULL, 0);
-    draw(&handR, &G.handR, NULL, 0); draw(&armR, &G.armR, NULL, 0); draw(&handL[G.handStyle], &G.handL, NULL, 0); draw(&armL[G.handStyle], &G.armL, NULL, 0);
-    if (G.looseOn) draw(&gunMag, &G.loose, NULL, 0);
-    if (G.flash > .12f) {
+    int wid = G.w[G.slot].id;
+    if (menu == M_BENCH) {   /* the chosen gun, turning slowly beside the list */
+      int g = row >= 5 && row < BENCH_ROWS - 1 ? G.load.side : G.load.prim;
+      Mat at = mmul(G.cam, mT(.2f, .03f, -.8f)); at = mmul(at, mRX(.12f)); at = mmul(at, mRY(1.57f + sinf(spin*.6f)*.55f)); at = mmul(at, mT(0, 0, g < NPRIMARY ? .1f : 0));
+      v3(lit.amb, .5f, .5f, .53f); v3(lit.dirCol, .75f, .72f, .68f); v3(lit.ldir, .3f, .85f, .4f);
+      v4(lit.opt, 0, 0, 0, 0); draw_still(g, &at);
+    } else if (!(G.scoped > .9f && lensOn)) {
+      draw_gun(wid, &G.gun, &G.slide, &G.cyl, &G.pump);
+      if (G.magVis) draw(G.magKind == MAG_SHELL ? &shellM : G.magKind == MAG_LOADER ? &loaderM : gun_mag(wid), &G.mag, NULL, 0);
+      draw(&handR, &G.handR, NULL, 0); draw(&armR, &G.armR, NULL, 0); draw(&handL[G.handStyle], &G.handL, NULL, 0); draw(&armL[G.handStyle], &G.armL, NULL, 0);
+    }
+    if (G.flash > .12f && menu != M_BENCH) {
       float right[3] = { G.cam.m[0], G.cam.m[1], G.cam.m[2] }, up[3] = { G.cam.m[4], G.cam.m[5], G.cam.m[6] }, a = G.flash*1.3f > 1 ? 1 : G.flash*1.3f;
       float outer[4] = { 1, .6f, .2f, a*.85f }, inner[4] = { 1, .95f, .75f, a };
-      sprite(G.flashPos, .075f, outer, right, up); sprite(G.flashPos, .033f, inner, right, up); flush(&fx, &gunVP, 1);
+      sprite(G.flashPos, .075f*G.flashSize, outer, right, up); sprite(G.flashPos, .033f*G.flashSize, inner, right, up); flush(&fx, &gunVP, 1);
     }
 
     TRACE("drew gun");
@@ -511,29 +717,23 @@ int main(void) {
       static const float tri[6] = { -1,-1, 3,-1, -1,3 };
       glUseProgram(lens.p); glBindBuffer(GL_ARRAY_BUFFER, 0); attribs(1); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, tri);
       glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, rtTex);
-      float low = G.hp < 60 ? (60 - G.hp)/110 : 0, dark = G.scene == SC_OVER || G.scene == SC_OUT ? .65f : paused ? .5f : title ? .4f : 0;
-      v4(lens.p0, fmodf(G.time, 100), aspect, G.hurt*.7f + low, dark); v4(lens.p1, G.blur[0], G.blur[1], 1.0f/RT_W, 1.0f/RT_H);
+      float low = G.hp < 60 ? (60 - G.hp)/110 : 0, dark = G.scene == SC_OVER || G.scene == SC_OUT ? .65f : menu == M_BENCH ? .35f : menu == M_TITLE ? .35f : menu != M_NONE ? .3f : 0;
+      v4(lens.p0, fmodf(G.time, 100), aspect, G.hurt*.7f + low, dark); v4(lens.sc, menu == M_NONE ? G.scoped : 0, 0, 0, 0); v4(lens.p1, G.blur[0], G.blur[1], 1.0f/RT_W, 1.0f/RT_H);
       glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
     TRACE("drew lens");
     /* camera overlay, in screen pixels */
-    Mat ortho = {{ 2.0f/SCR_W,0,0,0, 0,-2.0f/SCR_H,0,0, 0,0,1,0, -1,1,0,1 }};
-    float white[4] = {1,1,1,.85f}, red[4] = {1,.23f,.2f,1}, dim[4] = {1,1,1,.6f}; char s[96];
+    const float *white = WHITE, *red = RED, *dim = DIM, *amber = AMBER, *green = GREEN; char s[96];
+    if (menu != M_NONE) { draw_menu(0); flush(&fx, &ortho, 0); draw_menu(1); }
+    else {
     if (fmodf(G.time, 1.2f) < .8f) { float at[3] = {30, 34, 0}, r[3] = {1,0,0}, u[3] = {0,1,0}; float solid[4] = {1,.2f,.15f,1}; sprite(at, 11, solid, r, u); flush(&fx, &ortho, 0); }
     text(46, 24, 18, red, "REC"); snprintf(s, sizeof s, "%02d:%02d", (int)G.time/60, (int)G.time%60); text(90, 24, 18, white, s);
     SceDateTime d; sceRtcGetCurrentClockLocalTime(&d);
     snprintf(s, sizeof s, "%04d-%02d-%02d %02d:%02d:%02d", d.year, d.month, d.day, d.hour, d.minute, d.second); text(SCR_W-230, 22, 16, white, s);
     text(SCR_W-250, 44, 16, white, "CHEST CAM 4  X60392817");
-    float amber[4] = {1,.78f,.3f,1}, green[4] = {.5f,1,.45f,1}, back[4] = {0,0,0,.75f};
-    snprintf(s, sizeof s, "TEST BUILD 6   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
-    if (title) {
-      panel(480, 250, 420, 150, back); flush(&fx, &ortho, 0);
-      centred(480, 170, 64, white, "CHEST CAM"); centred(480, 246, 24, green, "ZOMBIES  -  DMZ"); centred(480, 330, 24, amber, "PRESS X TO START");
-    } else if (paused) {
-      centred(480, 190, 44, white, "PAUSED"); centred(480, 270, 24, white, "X  RESUME"); centred(480, 310, 24, white, "CIRCLE  BACK TO THE SAFE ROOM");
-      if (G.mode == MODE_DMZ) centred(480, 350, 18, amber, "LEAVING NOW LOSES THIS RUN'S LOOT");
-    } else if (G.scene == SC_OUT) {
+    snprintf(s, sizeof s, "TEST BUILD 7   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
+    if (G.scene == SC_OUT) {
       centred(480, 160, 52, green, "EXTRACTED");
       snprintf(s, sizeof s, "LOOT $%d     KILLS %d", G.loot, G.kills); centred(480, 250, 24, white, s);
       snprintf(s, sizeof s, "STASH $%d", G.stash); centred(480, 286, 28, amber, s);
@@ -543,7 +743,7 @@ int main(void) {
       if (G.mode == MODE_DMZ) snprintf(s, sizeof s, "LOST $%d OF LOOT     KILLS %d", G.loot, G.kills); else snprintf(s, sizeof s, "ROUND %d     KILLS %d     SCORE %d", G.round, G.kills, G.score); centred(480, 250, 24, white, s);
       centred(480, 330, 24, amber, "X  TRY AGAIN"); centred(480, 368, 24, white, "CIRCLE  BACK TO THE SAFE ROOM");
     } else {
-      snprintf(s, sizeof s, "R4 CARBINE  %d / %d", G.ammo, G.res); text(22, SCR_H-52, 20, G.ammo <= 8 ? amber : white, s);
+      snprintf(s, sizeof s, "%s  %d / %d", GUN[G.w[G.slot].id].name, G.w[G.slot].ammo, G.w[G.slot].res); text(22, SCR_H-52, 20, G.w[G.slot].ammo <= gun_cap(G.w[G.slot].id)/4 ? amber : white, s);
       if (G.scene == SC_PLAY || G.scene == SC_DYING) {
         if (G.mode == MODE_DMZ) {
           snprintf(s, sizeof s, "LOOT $%d", G.loot); text(22, 58, 26, amber, s);
@@ -563,22 +763,23 @@ int main(void) {
           snprintf(s, sizeof s, "ZOMBIES %d   SCORE %d", G.toSpawn + G.alive, G.score); text(22, 90, 16, white, s);
         }
         snprintf(s, sizeof s, "HEALTH %d%s", (int)ceilf(G.hp), G.hard ? "   HARDCORE" : ""); text(SCR_W-260, SCR_H-52, 20, G.hp < 40 ? red : white, s);
-        text(SCR_W-500, SCR_H-24, 13, dim, "R FIRE  L AIM  SQUARE RELOAD  CIRCLE SLIDE");
+        text(SCR_W-500, SCR_H-24, 13, dim, "SQUARE RELOAD  TRIANGLE SWAP  START MENU");
       } else {
-        const char *name[STATIONS] = { "ZOMBIES", G.hard ? "HARDCORE: ON" : "HARDCORE: OFF", G.night ? "NIGHT" : "DAY", "DMZ" };
+        const char *name[STATIONS] = { "ZOMBIES", G.hard ? "HARDCORE: ON" : "HARDCORE: OFF", G.night ? "NIGHT" : "DAY", "DMZ", "GUN BENCH" };
         for (int i = 0; i < STATIONS; i++) {
           float p[3] = { STATION_AT[i][0], 2.0f, STATION_AT[i][1] }, x, y;
-          if (sees(G.x, G.z, p[0], p[2]) && on_screen(&VP, p, lensOn, &x, &y)) centred(x, y, i == 0 || i == 3 ? 24 : 18, i == 0 ? green : i == 1 || i == 3 ? amber : white, name[i]);
+          if (sees(G.x, G.z, p[0], p[2]) && on_screen(&VP, p, lensOn, &x, &y)) centred(x, y, i == 0 || i >= 3 ? 24 : 18, i == 0 ? green : i == 1 || i == 3 ? amber : white, name[i]);
         }
         text(22, 58, 22, green, "SAFE ROOM"); snprintf(s, sizeof s, "STASH $%d", G.stash); text(22, 88, 18, amber, s);
-        if (G.station >= 0) centred(480, 400, 24, amber, G.station == 0 ? "PRESS X TO START ZOMBIES" : G.station == 1 ? "PRESS X TO TURN HARDCORE ON OR OFF" : G.station == 2 ? "PRESS X TO SWITCH DAY AND NIGHT" : "PRESS X TO GO INTO THE DMZ");
-        text(SCR_W-500, SCR_H-24, 13, dim, "START PAUSE  UP LIGHT  SELECT LENS");
+        if (G.station >= 0) centred(480, 400, 24, amber, G.station == 0 ? "PRESS X TO START ZOMBIES" : G.station == 1 ? "PRESS X TO TURN HARDCORE ON OR OFF" : G.station == 2 ? "PRESS X TO SWITCH DAY AND NIGHT" : G.station == 3 ? "PRESS X TO GO INTO THE DMZ" : "PRESS X TO CHANGE YOUR GUNS");
+        text(SCR_W-500, SCR_H-24, 13, dim, "START MENU  R FIRE  TRIANGLE SWAP");
       }
       if (G.msgT > 0 && G.station < 0) centred(480, 130, strlen(G.msg) > 26 ? 22 : 30, white, G.msg);
-      if (G.aimK < .3f && G.scene != SC_DYING) { float at[3] = {480, 272, 0}, r[3] = {1,0,0}, u[3] = {0,1,0}, c[4] = {1,1,1,.55f}; sprite(at, 3, c, r, u); flush(&fx, &ortho, 0); }
+      if (G.aimK < .3f && G.scene != SC_DYING && G.scene != SC_OUT && G.scene != SC_OVER) { float at[3] = {480, 272, 0}, r[3] = {1,0,0}, u[3] = {0,1,0}, c[4] = {1,1,1,.55f}; sprite(at, 3, c, r, u); flush(&fx, &ortho, 0); }
     }
-    glBindTexture(GL_TEXTURE_2D, tFont); flush(&txt, &ortho, 0);
-    if (G.mode == MODE_DMZ && G.scene == SC_PLAY && !paused) minimap(SCR_W - 22 - 32*MAP_PX, 72);
+    }
+    flush(&fx, &ortho, 0); glBindTexture(GL_TEXTURE_2D, tFont); flush_list(&txt, &ortho, 0, txv, ntx); ntx = 0;
+    if (G.mode == MODE_DMZ && G.scene == SC_PLAY && menu == M_NONE) minimap(SCR_W - 22 - 32*MAP_PX, 72);
     TRACE("drew overlay");
     vglSwapBuffers(GL_FALSE);
     TRACE("frame shown");
