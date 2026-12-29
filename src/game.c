@@ -5,11 +5,12 @@
 #include "level.h"
 
 #define C 3.0f
-#define N 16
+#define MAXN 32
+#define LV (&LEVELS[G.level])
 #define HEIGHT 3.6f
 #define PI 3.14159265f
 Game G;
-const float STATION_AT[STATIONS][2] = { {13.5f, 7.5f}, {7.5f, 13.5f}, {13.5f, 13.5f} };   /* zombies, hardcore, day or night */
+const float STATION_AT[STATIONS][2] = { {13.5f, 7.5f}, {7.5f, 13.5f}, {13.5f, 13.5f}, {4.5f, 13.5f} };   /* zombies, hardcore, day or night, DMZ */
 
 static float clampf(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
 static float lerpf(float a, float b, float t) { return a + (b - a)*t; }
@@ -34,7 +35,7 @@ static int wasAim, wasSlide, wasReload, fired;
 static struct { int on, empty; float t, dur; } act;
 static struct { float p[3], v[3], r[3], s[3], life; } loose;
 static float spawnT, gap, ambT, lastHp;
-static int field[N*N], fieldGoal; static float fieldT;
+static int field[MAXN*MAXN], fieldGoal; static float fieldT, smokeT;
 
 static void say(const char *s, float t) { snprintf(G.msg, sizeof G.msg, "%s", s); G.msgT = t; }
 static void sfx(int first, int n, float vol, float rate, const float *at, float wait) { plat_sound(first + irand(n), vol, rate*frand(.96f, 1.04f), at, wait); }
@@ -46,7 +47,7 @@ static void knock(float z, float roll, float head) {
 }
 
 /* ---------------- the warehouse ---------------- */
-static int wall(int i, int j) { return i < 0 || j < 0 || i >= N || j >= N || MAP[j][i] == '#'; }
+static int wall(int i, int j) { return i < 0 || j < 0 || i >= LV->n || j >= LV->n || LV->map[j][i] == '#'; }
 static int solid(float x, float z) { return wall((int)floorf(x/C), (int)floorf(z/C)); }
 static float sgn(float v) { return v > 0 ? 1.0f : v < 0 ? -1.0f : 0.0f; }
 int sees(float x0, float z0, float x1, float z1) {
@@ -58,16 +59,16 @@ int sees(float x0, float z0, float x1, float z1) {
 static void move(float *ox, float *oz, float dx, float dz, float r) {
   if (!solid(*ox + dx + sgn(dx)*r, *oz - r*.7f) && !solid(*ox + dx + sgn(dx)*r, *oz + r*.7f)) *ox += dx;
   if (!solid(*ox - r*.7f, *oz + dz + sgn(dz)*r) && !solid(*ox + r*.7f, *oz + dz + sgn(dz)*r)) *oz += dz;
-  for (unsigned i = 0; i < sizeof PROPS/sizeof *PROPS; i++) {
-    float ex = *ox - PROPS[i][0], ez = *oz - PROPS[i][1], d = hypotf(ex, ez), m = PROPS[i][2] + r;
+  for (int i = 0; i < LV->nprops; i++) {
+    const float (*PROPS)[3] = LV->props; float ex = *ox - PROPS[i][0], ez = *oz - PROPS[i][1], d = hypotf(ex, ez), m = PROPS[i][2] + r;
     if (d < m && d > .001f) { float x = PROPS[i][0] + ex/d*m, z = PROPS[i][1] + ez/d*m; if (!solid(x, z)) { *ox = x; *oz = z; } }
   }
 }
 
-static void reset(void) {
-  int night = G.night, hard = G.hard, chest = G.chest;
+static void reset(int level) {
+  int night = G.night, hard = G.hard, chest = G.chest, stash = G.stash, banked = G.banked;
   memset(&G, 0, sizeof G);
-  G.night = night; G.hard = hard; G.chest = chest; G.station = -1;
+  G.night = night; G.hard = hard; G.chest = chest; G.stash = stash; G.banked = banked; G.level = level; G.station = G.crate = -1; smokeT = 0;
   pendX = pendY = ax = ay = strafe = jolt = gz = gzv = gr = grv = msx = msvx = msy = msvy = msz = msvz = slideT = slideCd = slideK = aimV = aimHold = cvy = cvp = tired = cool = 0;
   side = 1; wasAim = wasSlide = wasReload = fired = 0; memset(offX, 0, sizeof offX); memset(offV, 0, sizeof offV); memset(&act, 0, sizeof act); memset(&loose, 0, sizeof loose);
   spawnT = gap = fieldT = 0; ambT = 2; fieldGoal = -1;
@@ -78,8 +79,8 @@ static void start_round(void) {
   char s[32]; snprintf(s, sizeof s, "ROUND %d", G.round); say(s, 3); SFX(BELL, .7f, 1, NULL, 0);
   if (G.round > 1 && G.res < (int)ceilf(GUN_RES*.6f)) G.res = (int)ceilf(GUN_RES*.6f);
 }
-void game_hub(void) { reset(); G.scene = SC_HUB; say("WALK UP TO A LIGHT AND PRESS X", 5); }
-void game_zombies(void) { reset(); G.scene = SC_PLAY; start_round(); }
+void game_hub(void) { reset(0); G.scene = SC_HUB; say("WALK UP TO A LIGHT AND PRESS X", 5); }
+void game_zombies(void) { reset(0); G.scene = SC_PLAY; start_round(); }
 
 static void aim_angles(float *dy, float *dp) {
   float lagY = G.yaw - G.cy, lagP = G.pitch - G.cp, u = clampf(G.aimK, 0, 1), k = 1 - u*.5f;
@@ -115,7 +116,8 @@ static Hit trace(const float *o, const float *d) {
       if ((int)floorf(px/C) != cx && solid(x, pz)) { float s = d[0] > 0 ? 1 : -1; h.p[0] = (s > 0 ? cx : cx + 1)*C - s*.006f; h.n[0] = -s; return h; }
       float s = d[2] > 0 ? 1 : -1; h.p[2] = (s > 0 ? cz : cz + 1)*C - s*.006f; h.n[2] = -s; return h;
     }
-    for (unsigned i = 0; i < sizeof PROPS/sizeof *PROPS; i++)
+    const float (*PROPS)[3] = LV->props; const float *PROP_H = LV->prop_h;
+    for (int i = 0; i < LV->nprops; i++)
       if (y < PROP_H[i] && fabsf(x - PROPS[i][0]) < PROPS[i][2] && fabsf(z - PROPS[i][1]) < PROPS[i][2]) {
         if (fabsf(px - PROPS[i][0]) >= PROPS[i][2]) h.n[0] = sgn(px - PROPS[i][0]); else if (fabsf(pz - PROPS[i][1]) >= PROPS[i][2]) h.n[2] = sgn(pz - PROPS[i][1]); else h.n[1] = 1;
         for (int k = 0; k < 3; k++) h.p[k] += h.n[k]*.012f;
@@ -133,7 +135,7 @@ static Hit trace(const float *o, const float *d) {
 }
 static void hurt_zombie(Zombie *a, const Hit *h, const float *dir) {
   float at[2] = { a->x, a->z }, back[3] = { -dir[0], -dir[1], -dir[2] };
-  a->flinch = 1; SFX(HIT, .5f, 1, at, 0);
+  a->flinch = 1; a->alert = 1; SFX(HIT, .5f, 1, at, 0);
   puff(h->p, dir, .2f, .008f, .006f, .85f, h->head ? 9 : 4, .9f, h->head ? .045f : .032f, .4f, 0);
   puff(h->p, back, .26f, .012f, .008f, .7f, 2, .4f, .04f, .25f, 0);
   a->hp -= h->head ? 44*3.2f : 44; G.score += 10;
@@ -142,6 +144,7 @@ static void hurt_zombie(Zombie *a, const Hit *h, const float *dir) {
   float up[3] = {0,1,0}; decal(a->x + frand(-.25f,.25f), .008f, a->z + frand(-.25f,.25f), up, frand(.2f,.34f), 1);
   SFX(STEP, .9f, .55f, at, .5f); SFX(GURGLE, .7f, 1, at, 0);
   G.score += (a->type == Z_BRUTE ? 200 : 60) + (h->head ? 40 : 0);
+  if (G.mode == MODE_DMZ) G.loot += a->type == Z_BRUTE ? 150 : 25;
   G.res += (int)ceilf(GUN_MAG*.12f); if (G.res > GUN_RES) G.res = GUN_RES;
   int low = G.res < GUN_MAG; float r = frand(0, 1), pa = low ? .22f : .1f, ph = G.hp < 70 ? .09f : .03f;
   int kind = r < pa ? 0 : r < pa + ph ? 1 : -1;
@@ -240,13 +243,13 @@ static void player(const Pad *pad, float dt) {
 
 /* ---------------- zombies ---------------- */
 static void make_field(void) {
-  int goal = (int)floorf(G.x/C) + (int)floorf(G.z/C)*N, q[N*N], n = 0; const int dirs[4] = {1,-1,N,-N};
-  for (int i = 0; i < N*N; i++) field[i] = 999;
+  int N = LV->n, goal = (int)floorf(G.x/C) + (int)floorf(G.z/C)*N, q[MAXN*MAXN], n = 0; const int dirs[4] = {1,-1,N,-N};
+  for (int i = 0; i < N*N; i++) field[i] = 9999;
   field[goal] = 0; q[n++] = goal;
-  for (int h = 0; h < n; h++) for (int d = 0; d < 4; d++) { int c = q[h] + dirs[d]; if (c >= 0 && c < N*N && field[c] == 999 && !wall(c % N, c / N)) { field[c] = field[q[h]] + 1; q[n++] = c; } }
+  for (int h = 0; h < n; h++) for (int d = 0; d < 4; d++) { int c = q[h] + dirs[d]; if (c >= 0 && c < N*N && field[c] == 9999 && !wall(c % N, c / N)) { field[c] = field[q[h]] + 1; q[n++] = c; } }
 }
 static void next_step(float x, float z, float *tx, float *tz) {
-  int s = (int)floorf(x/C) + (int)floorf(z/C)*N; const int dirs[4] = {1,-1,N,-N};
+  int N = LV->n, s = (int)floorf(x/C) + (int)floorf(z/C)*N; const int dirs[4] = {1,-1,N,-N};
   if (field[s] == 0) { *tx = G.x; *tz = G.z; return; }
   int best = s; for (int d = 0; d < 4; d++) if (field[s + dirs[d]] < field[best]) best = s + dirs[d];
   *tx = (best % N + .5f)*C; *tz = (best / N + .5f)*C;
@@ -266,7 +269,18 @@ static void update_zombie(Zombie *a, float dt) {
   a->flinch *= powf(.015f, dt);
   float d = hypotf(G.x - a->x, G.z - a->z), reach = a->type == Z_BRUTE ? 1.55f : 1.25f, at[2] = { a->x, a->z };
   int vis = d < 16 && sees(a->x, a->z, G.x, G.z);
+  if (!a->alert && (d < 5 || vis || (fired && d < 28))) { a->alert = 1; SFX(SNARL, .7f, 1, at, frand(0, .4f)); }
+  else if (a->alert && G.mode == MODE_DMZ && d > 38 && G.exfil <= 0) a->alert = 0;
   float tx = G.x, tz = G.z; if (!vis) next_step(a->x, a->z, &tx, &tz);
+  if (!a->alert) {
+    a->wander -= dt; if (a->wander <= 0) { a->wander = frand(2, 6); a->yaw += frand(-2.5f, 2.5f); }
+    float sp = a->speed > 1.2f ? .45f : a->speed*.4f, ox = a->x, oz = a->z;
+    move(&a->x, &a->z, sinf(a->yaw)*sp*dt, cosf(a->yaw)*sp*dt, .28f);
+    if (hypotf(a->x - ox, a->z - oz) < sp*dt*.5f) a->yaw += dt*4;
+    a->move = sp; a->walk += dt*(2 + sp*2.6f); head_at(a);
+    a->groan -= dt; if (a->groan <= 0) { a->groan = frand(4, 10); if (d < 22) SFX(GROAN, .45f, frand(.8f, 1.1f), at, 0); }
+    return;
+  }
   if (a->atk > 0) {
     a->atk += dt/(a->type == Z_RUNNER ? .85f : 1.15f); turn_to(a, G.x, G.z, 6, dt); a->move = 0;
     if (!a->struck && a->atk > .48f) { a->struck = 1; if (d < reach + .3f && G.scene == SC_PLAY) hurt_player(G.hard ? 100 : a->type == Z_BRUTE ? 60 : 34); }
@@ -288,39 +302,33 @@ static void update_zombie(Zombie *a, float dt) {
   a->groan -= dt;
   if (a->groan <= 0) { a->groan = frand(2.5f, 7); if (d < 22) { if (a->type == Z_RUNNER) SFX(SNARL, .55f, frand(.85f,1.15f), at, 0); else SFX(GROAN, .55f, a->type == Z_BRUTE ? .7f : frand(.85f,1.15f), at, 0); } }
 }
-static int far_cell(float min, int hidden, float *x, float *z) {
-  int list[N*N], n = 0;
-  for (int j = 0; j < N; j++) for (int i = 0; i < N; i++) if (!wall(i, j)) { float cx = (i + .5f)*C, cz = (j + .5f)*C; if (hypotf(cx - G.x, cz - G.z) > min && (!hidden || !sees(cx, cz, G.x, G.z))) list[n++] = j*N + i; }
+static int far_cell(float min, float max, int hidden, float *x, float *z) {
+  int N = LV->n, list[MAXN*MAXN], n = 0;
+  for (int j = 0; j < N; j++) for (int i = 0; i < N; i++) if (!wall(i, j)) { float cx = (i + .5f)*C, cz = (j + .5f)*C, d = hypotf(cx - G.x, cz - G.z); if (d > min && d < max && (!hidden || !sees(cx, cz, G.x, G.z))) list[n++] = j*N + i; }
   if (!n) return 0;
   int c = list[irand(n)]; *x = (c % N + .5f)*C; *z = (c / N + .5f)*C; return 1;
 }
-static void spawn(float x, float z, int type) {
+static Zombie *spawn(float x, float z, int type) {
   for (int i = 0; i < MAXZ; i++) {
     Zombie *a = &G.zed[i]; if (a->used) continue;
     memset(a, 0, sizeof *a); int r = G.round, brute = type == Z_BRUTE, run = type == Z_RUNNER;
     a->used = 1; a->type = type; a->model = brute ? 5 : irand(5); a->x = x + frand(-.5f,.5f); a->z = z + frand(-.5f,.5f); a->yaw = frand(0, 6.3f);
     a->hp = brute ? 330 + r*40 : run ? 65 + r*10 : 85 + r*15; a->speed = brute ? 1.05f : run ? frand(2.8f, 3.25f) : fminf(2, frand(.8f, 1.15f) + r*.07f);
     a->r = brute ? .4f : .3f; a->h = brute ? 1.75f : 1.5f; a->hr = brute ? .2f : .16f; a->limp = irand(2); a->headTilt = frand(-.35f, .35f); a->groan = frand(.5f, 4);
-    a->fall = frand(0, 1) < .55f ? -1 : 1; a->seed = frand(0, 6); head_at(a); return;
+    a->fall = frand(0, 1) < .55f ? -1 : 1; a->seed = frand(0, 6); a->alert = G.mode == MODE_ROUNDS; head_at(a); return a;
   }
+  return NULL;
 }
-static void zombie_mode(float dt) {
+static int roll_type(void) {
+  int r = G.round; float roll = frand(0, 1);
+  return r >= 4 && roll < .09f ? Z_BRUTE : r >= 3 && roll < .09f + fminf(.34f, (r - 2)*.09f) ? Z_RUNNER : Z_WALKER;
+}
+static void zombies_move(float dt) {
   fieldT -= dt; if (fieldT <= 0 || fieldGoal < 0) { make_field(); fieldGoal = 1; fieldT = .25f; }
   G.alive = 0;
   for (int i = 0; i < MAXZ; i++) if (G.zed[i].used) { update_zombie(&G.zed[i], dt); if (G.zed[i].used && !G.zed[i].dead) G.alive++; }
-  if (G.scene != SC_PLAY) return;
-  spawnT -= dt;
-  int cap = 5 + G.round*2; if (cap > 12) cap = 12;   /* the Vita draws at most a dozen at once */
-  if (G.toSpawn > 0 && spawnT <= 0 && G.alive < cap) {
-    float x, z;
-    if (far_cell(11, 1, &x, &z) || far_cell(8, 0, &x, &z)) {
-      int r = G.round; float roll = frand(0, 1);
-      spawn(x, z, r >= 4 && roll < .09f ? Z_BRUTE : r >= 3 && roll < .09f + fminf(.34f, (r - 2)*.09f) ? Z_RUNNER : Z_WALKER);
-      G.toSpawn--;
-    }
-    spawnT = fmaxf(.4f, 1.7f - G.round*.12f);
-  }
-  if (!G.toSpawn && !G.alive) { if (!gap) { char s[32]; snprintf(s, sizeof s, "ROUND %d CLEARED", G.round); say(s, 3); } gap += dt; if (gap > 6) start_round(); }
+}
+static void pickups(float dt) {
   if (!G.hard && G.safeT > 4 && G.hp < 100) G.hp = fminf(100, G.hp + dt*18);
   for (int i = 0; i < MAXK; i++) {
     Pickup *p = &G.pk[i]; if (p->life <= 0) continue;
@@ -331,6 +339,79 @@ static void zombie_mode(float dt) {
       p->life = 0; SFX(SEAT, .4f, 1.5f, NULL, 0); SFX(CLOTH, .6f, 1, NULL, 0);
     }
   }
+}
+static void rounds(float dt) {
+  zombies_move(dt);
+  if (G.scene != SC_PLAY) return;
+  spawnT -= dt;
+  int cap = 5 + G.round*2; if (cap > 12) cap = 12;   /* the Vita draws at most a dozen at once */
+  if (G.toSpawn > 0 && spawnT <= 0 && G.alive < cap) {
+    float x, z;
+    if (far_cell(11, 999, 1, &x, &z) || far_cell(8, 999, 0, &x, &z)) { spawn(x, z, roll_type()); G.toSpawn--; }
+    spawnT = fmaxf(.4f, 1.7f - G.round*.12f);
+  }
+  if (!G.toSpawn && !G.alive) { if (!gap) { char s[32]; snprintf(s, sizeof s, "ROUND %d CLEARED", G.round); say(s, 3); } gap += dt; if (gap > 6) start_round(); }
+  pickups(dt);
+}
+
+/* ---------------- DMZ: search the crates, then hold the way out ---------------- */
+static void place_crates(void) {
+  int n = LV->n;
+  for (int t = 0; t < 4000 && G.ncrates < MAXC; t++) {
+    int i = 1 + irand(n - 2), j = 1 + irand(n - 2); if (wall(i, j)) continue;
+    float x = (i + .5f)*C, z = (j + .5f)*C;
+    if (wall(i - 1, j)) x -= .85f; else if (wall(i + 1, j)) x += .85f; else if (wall(i, j - 1)) z -= .85f; else if (wall(i, j + 1)) z += .85f;
+    int ok = hypotf(x - G.x, z - G.z) > 14 && hypotf(x - G.exitX, z - G.exitZ) > 8;
+    for (int k = 0; ok && k < G.ncrates; k++) if (hypotf(x - G.crates[k].x, z - G.crates[k].z) < (t < 2500 ? 11 : 6)) ok = 0;
+    for (int k = 0; ok && k < LV->nprops; k++) if (hypotf(x - LV->props[k][0], z - LV->props[k][1]) < LV->props[k][2] + .7f) ok = 0;
+    if (ok) { G.crates[G.ncrates].x = x; G.crates[G.ncrates].z = z; G.ncrates++; }
+  }
+}
+static void roam(float min, float max) {   /* a new wanderer somewhere out of sight */
+  float x, z; if (!far_cell(min, max, 1, &x, &z)) return;
+  spawn(x, z, roll_type());
+}
+void game_dmz(void) {
+  reset(1); G.scene = SC_PLAY; G.mode = MODE_DMZ; G.round = 1; seed += (unsigned)(G.stash*31 + 977);
+  int n = LV->n; float best = 1e9f;
+  for (int j = 1; j < n - 1; j++) for (int i = 1; i < n - 1; i++) if (!wall(i, j)) { float d = hypotf((float)(i - (n - 3)), (float)(j - (n - 3))); if (d < best) { best = d; G.exitX = (i + .5f)*C; G.exitZ = (j + .5f)*C; } }
+  place_crates();
+  for (int i = 0; i < 10; i++) roam(16, 60);
+  spawnT = 6; say("SEARCH THE CRATES. REACH THE GREEN SMOKE.", 6); SFX(BELL, .5f, 1.2f, NULL, 0);
+}
+static void open_crate(Crate *c) {
+  c->open = 1; int value = 50*(2 + irand(19)), med = frand(0, 1) < .25f; if (frand(0, 1) < .08f) value = 2500;
+  G.loot += value; G.res += GUN_MAG; if (G.res > GUN_RES) G.res = GUN_RES;
+  if (med) G.hp = fminf(100, G.hp + 50);
+  char s[64]; snprintf(s, sizeof s, "+$%d  AMMO%s", value, med ? "  MEDKIT" : ""); say(s, 2.5f);
+  SFX(SEAT, .7f, 1.4f, NULL, 0); SFX(CLOTH, .6f, 1, NULL, 0);
+}
+static void dmz(const Pad *pad, float dt) {
+  zombies_move(dt);
+  if (G.scene != SC_PLAY) return;
+  G.crate = -1;
+  for (int i = 0; i < G.ncrates; i++) if (!G.crates[i].open && hypotf(G.crates[i].x - G.x, G.crates[i].z - G.z) < 1.8f) G.crate = i;
+  if (G.crate >= 0 && pad->use) { if (G.search <= 0) SFX(MAGOUT, .5f, .7f, NULL, 0); G.search += dt/2.2f; if (G.search >= 1) { open_crate(&G.crates[G.crate]); G.search = 0; G.crate = -1; } }
+  else G.search = 0;
+  /* the longer you stay, the worse it gets */
+  int threat = 1 + (int)(G.time/75); if (threat > 8) threat = 8;
+  if (threat > G.round) { G.round = threat; say("THE DEAD ARE GETTING STRONGER", 3); SFX(BELL, .45f, .7f, NULL, 0); }
+  for (int i = 0; i < MAXZ; i++) { Zombie *a = &G.zed[i]; if (a->used && !a->alert && !a->dead && hypotf(a->x - G.x, a->z - G.z) > 45) { a->used = 0; G.alive--; } }
+  float out = hypotf(G.exitX - G.x, G.exitZ - G.z); int calling = out < 5;
+  int cap = 7 + G.round; if (calling) cap += 3; if (cap > 12) cap = 12;
+  spawnT -= dt;
+  if (spawnT <= 0 && G.alive < cap) {
+    if (calling) { float x, z; if (far_cell(9, 30, 1, &x, &z) || far_cell(9, 30, 0, &x, &z)) { Zombie *a = spawn(x, z, roll_type()); if (a) a->alert = 1; } spawnT = 2.2f; }
+    else { roam(18, 42); spawnT = fmaxf(1.5f, 6 - G.round*.5f); }
+  }
+  if (calling) {
+    if (G.exfil <= 0) { say("PICKUP CALLED. STAY IN THE SMOKE.", 3); SFX(BELL, .8f, 1.4f, NULL, 0); for (int i = 0; i < MAXZ; i++) if (G.zed[i].used && hypotf(G.zed[i].x - G.x, G.zed[i].z - G.z) < 35) G.zed[i].alert = 1; }
+    G.exfil += dt;
+    if (G.exfil >= EXFIL_TIME) { G.scene = SC_OUT; G.stash += G.loot; G.banked = 1; act.on = 0; SFX(BELL, .9f, 1, NULL, 0); }
+  }
+  smokeT -= dt;
+  if (smokeT <= 0 && out < 50) { smokeT = .09f; float p[3] = { G.exitX + frand(-.2f,.2f), .1f, G.exitZ + frand(-.2f,.2f) }, up[3] = { 0, 1, 0 }; puff(p, up, .2f, .95f, .25f, .4f, 1, 2.6f, .3f, 2.4f, 0); }
+  pickups(dt);
 }
 
 /* ---------------- camera and weapon pose ---------------- */
@@ -458,13 +539,14 @@ static void debris(float dt) {
 }
 
 void game_step(const Pad *pad, float dt) {
+  if (G.scene == SC_OUT) { fired = 0; return; }
   G.time += dt; G.msgT -= dt; G.hurt *= powf(.12f, dt); G.station = -1;
   if (G.scene == SC_DYING || G.scene == SC_OVER) {
     G.dieT += dt; G.velX = G.velZ = 0; if (G.scene == SC_DYING && G.dieT > 2.3f) G.scene = SC_OVER;
-    if (G.scene == SC_DYING) zombie_mode(dt);
+    if (G.scene == SC_DYING) zombies_move(dt);
   } else {
-    player(pad, dt);
-    if (G.scene == SC_PLAY) zombie_mode(dt);
+    fired = 0; player(pad, dt);
+    if (G.scene == SC_PLAY) { if (G.mode == MODE_DMZ) dmz(pad, dt); else rounds(dt); }
     else for (int i = 0; i < STATIONS; i++) if (hypotf(G.x - STATION_AT[i][0], G.z - STATION_AT[i][1]) < 1.6f) G.station = i;
   }
   camera(dt); debris(dt);

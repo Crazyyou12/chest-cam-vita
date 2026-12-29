@@ -17,7 +17,7 @@
 #include "level.h"
 #include "audio.h"
 
-int _newlib_heap_size_user = 128*1024*1024;
+int _newlib_heap_size_user = 64*1024*1024;   /* the rest is left for graphics memory */
 
 #define SCR_W 960
 #define SCR_H 544
@@ -135,16 +135,16 @@ static void v3(GLint loc, float a, float b, float c) { float v[3] = {a,b,c}; glU
 static void v4(GLint loc, float a, float b, float c, float d) { float v[4] = {a,b,c,d}; glUniform4fv(loc, 1, v); }
 
 /* ---------------- meshes: split into blocks so that what is behind the camera is skipped ---------------- */
-#define CELLS 6
+#define CELLS 8
 typedef struct { GLuint vbo; int nblock; struct { int first, count; float lo[3], hi[3]; } block[CELLS*CELLS]; } Mesh;
-static Mesh mesh(const char *name, int split) {
+static Mesh mesh(const char *name, int split) {   /* split: the width of the area to cut into blocks, or 0 */
   char file[64]; snprintf(file, sizeof file, "%s.mesh", name);
   int size; float *a = load(file, &size); int tris = size/(STR*4*3);
   Mesh M; memset(&M, 0, sizeof M);
   float *out = malloc(size ? size : 1); int *cell = malloc((tris ? tris : 1)*sizeof(int)), at = 0;
   for (int t = 0; t < tris; t++) {
     float *v = a + t*STR*3;
-    int i = split ? (int)((v[0] + v[STR] + v[2*STR])/3/48*CELLS) : 0, j = split ? (int)((v[2] + v[STR+2] + v[2*STR+2])/3/48*CELLS) : 0;
+    int i = split ? (int)((v[0] + v[STR] + v[2*STR])/3/split*CELLS) : 0, j = split ? (int)((v[2] + v[STR+2] + v[2*STR+2])/3/split*CELLS) : 0;
     i = i < 0 ? 0 : i >= CELLS ? CELLS-1 : i; j = j < 0 ? 0 : j >= CELLS ? CELLS-1 : j; cell[t] = j*CELLS + i;
   }
   for (int c = 0; c < CELLS*CELLS; c++) {
@@ -174,20 +174,26 @@ static void pointers(int first) {
   for (int i = 0; i < 6; i++) glVertexAttribPointer(i, size[i], GL_FLOAT, GL_FALSE, STR*4, (const void*)(size_t)((first*STR + off[i])*4));
 }
 static void attribs(int n) { for (int i = 0; i < 6; i++) if (i < n) glEnableVertexAttribArray(i); else glDisableVertexAttribArray(i); }
-static float *probe[2];
+static float *probe[2][2];   /* [map][day or night] */
 static void light_from_probe(float x, float z, float lift_amb, float lift_dir) {
-  int i = (int)(x/48*64), j = (int)(z/48*64); i = i < 0 ? 0 : i > 63 ? 63 : i; j = j < 0 ? 0 : j > 63 ? 63 : j;
-  const float *p = probe[G.night] + (j*64 + i)*9;
+  int g = G.level ? 128 : 64; float size = LEVELS[G.level].n*3.0f;
+  int i = (int)(x/size*g), j = (int)(z/size*g); i = i < 0 ? 0 : i >= g ? g-1 : i; j = j < 0 ? 0 : j >= g ? g-1 : j;
+  const float *p = probe[G.level][G.night] + (j*g + i)*9;
   v3(lit.amb, p[0]*(lift_amb ? 1.15f : 1) + lift_amb, p[1]*(lift_amb ? 1.15f : 1) + lift_amb, p[2]*(lift_amb ? 1.15f : 1) + lift_amb);
   v3(lit.dirCol, p[3] + lift_dir, p[4] + lift_dir, p[5] + lift_dir);
   v3(lit.ldir, p[6], p[7], p[8]);
 }
 static int drawn;
+static float cull_far = 0;   /* metres; 0 draws everything */
 static void draw(const Mesh *M, const Mat *model, const Mat *vp, int probe_each) {
   Mat I = mT(0,0,0); const Mat *m = model ? model : &I;
   glBindBuffer(GL_ARRAY_BUFFER, M->vbo); set_rows(lit.m, m, 3);
   for (int b = 0; b < M->nblock; b++) {
     if (vp && !visible(vp, M->block[b].lo, M->block[b].hi)) continue;
+    if (vp && cull_far > 0) {
+      float dx = fmaxf(fmaxf(M->block[b].lo[0] - G.x, 0), G.x - M->block[b].hi[0]), dz = fmaxf(fmaxf(M->block[b].lo[2] - G.z, 0), G.z - M->block[b].hi[2]);
+      if (dx*dx + dz*dz > cull_far*cull_far) continue;
+    }
     if (probe_each) light_from_probe((M->block[b].lo[0] + M->block[b].hi[0])/2, (M->block[b].lo[2] + M->block[b].hi[2])/2, 0, 0);
     /* large runs go in pieces the GPU library can index */
     for (int done = 0; done < M->block[b].count; done += 49152) {
@@ -282,7 +288,7 @@ static void draw_bits(const Mat *vp) {
   for (int i = 0; i < G.nparts; i++) if (G.parts[i].add) { const Part *q = &G.parts[i]; sprite(q->p, q->s, q->c, right, up); }
   flush(&fx, vp, 1);
 }
-static const float STATION_COL[STATIONS][3] = { { .35f, 1, .3f }, { 1, .45f, .12f }, { .3f, .55f, 1 } };
+static const float STATION_COL[STATIONS][3] = { { .35f, 1, .3f }, { 1, .45f, .12f }, { .3f, .55f, 1 }, { 1, .85f, .2f } };
 static void draw_stations(const Mat *vp) {
   for (int i = 0; i < STATIONS; i++) {
     float x = STATION_AT[i][0], z = STATION_AT[i][1], near = G.station == i ? 1.6f : 1;
@@ -291,6 +297,35 @@ static void draw_stations(const Mat *vp) {
   }
   flush(&fx, vp, 1);
 }
+static void draw_markers(const Mat *vp) {   /* glints over unopened crates, a green column over the way out */
+  float up[3] = { 0, 1, 0 };
+  for (int i = 0; i < G.ncrates; i++) {
+    const Crate *c = &G.crates[i]; if (c->open || hypotf(c->x - G.x, c->z - G.z) > 30) continue;
+    float a[3] = { c->x, 1.6f, c->z }, b[3] = { c->x, .3f, c->z }, at[3] = { c->x, .02f, c->z }, col[4] = { 1, .75f, .25f, .22f + .08f*sinf(G.time*4) };
+    ribbon(a, b, .07f, .16f, col); flat_quad(at, up, .8f, col);
+  }
+  float a[3] = { G.exitX, 3.5f, G.exitZ }, b[3] = { G.exitX, 0, G.exitZ }, at[3] = { G.exitX, .02f, G.exitZ }, col[4] = { .2f, 1, .25f, .2f };
+  ribbon(a, b, .5f, .9f, col); col[3] = .4f; flat_quad(at, up, G.exfil > 0 ? 5.0f : 2.5f, col);
+  flush(&fx, vp, 1);
+}
+static void box2d(float x, float y, float w, float h, const float *col) {   /* a solid rectangle on screen */
+  float p[4][3] = {{x,y,0},{x+w,y,0},{x+w,y+h,0},{x,y+h,0}}; const float uv[4][2] = {{0,0},{0,0},{0,0},{0,0}}; fx_quad(p, uv, col);
+}
+#define MAP_PX 4.0f
+static void minimap(float ox, float oy) {
+  const Level *L = &LEVELS[G.level]; float k = MAP_PX/3.0f;
+  float back[4] = {0,0,0,.55f}, block[4] = {.55f,.6f,.58f,.75f}, amber[4] = {1,.75f,.2f,1}, green[4] = {.2f,1,.3f,1}, white[4] = {1,1,1,1};
+  box2d(ox, oy, L->n*MAP_PX, L->n*MAP_PX, back);
+  for (int j = 0; j < L->n; j++) for (int i = 0; i < L->n; i++) if (L->map[j][i] == '#') box2d(ox + i*MAP_PX, oy + j*MAP_PX, MAP_PX, MAP_PX, block);
+  for (int i = 0; i < G.ncrates; i++) if (!G.crates[i].open) box2d(ox + G.crates[i].x*k - 2, oy + G.crates[i].z*k - 2, 4, 4, amber);
+  box2d(ox + G.exitX*k - 4, oy + G.exitZ*k - 4, 8, 8, green);
+  float x = ox + G.x*k, y = oy + G.z*k, fx_ = -sinf(G.cy), fz = -cosf(G.cy);   /* you, with a tail showing which way you face */
+  for (int i = 1; i <= 3; i++) box2d(x + fx_*i*3 - 1, y + fz*i*3 - 1, 2, 2, white);
+  box2d(x - 3, y - 3, 6, 6, white);
+  flush(&fx, &(Mat){{ 2.0f/SCR_W,0,0,0, 0,-2.0f/SCR_H,0,0, 0,0,1,0, -1,1,0,1 }}, 0);
+}
+static void load_stash(void) { FILE *f = fopen("ux0:data/chestcam/save.txt", "r"); if (f) { if (fscanf(f, "%d", &G.stash) != 1) G.stash = 0; fclose(f); } }
+static void save_stash(void) { sceIoMkdir("ux0:data/chestcam", 0777); FILE *f = fopen("ux0:data/chestcam/save.txt", "w"); if (f) { fprintf(f, "%d\n", G.stash); fclose(f); } }
 static void centred(float x, float y, float size, const float *col, const char *s) { text(x - strlen(s)*size*.3f, y, size, col, s); }
 /* where a point in the world ends up on screen, allowing for the curve of the lens */
 static int on_screen(const Mat *vp, const float *p, int lensOn, float *sx, float *sy) {
@@ -312,7 +347,7 @@ int main(void) {
   scePowerSetArmClockFrequency(444); scePowerSetBusClockFrequency(222);
   scePowerSetGpuClockFrequency(222); scePowerSetGpuXbarClockFrequency(166);
   sceIoRemove("ux0:data/chestcam/log.txt");
-  logf_("Chest Cam", "test build 4");
+  logf_("Chest Cam", "test build 5");
   int shacc = exists("ur0:data/libshacccg.suprx") || exists("ur0:data/external/libshacccg.suprx");
   logf_("libshacccg.suprx:", shacc ? "found" : "MISSING");
   if (!shacc) { logf_("stopping:", "install libshacccg.suprx in ur0:data/ first"); sceKernelDelayThread(500000); sceKernelExitProcess(0); }
@@ -333,12 +368,20 @@ int main(void) {
 
   GLuint tFloor = texture("t_floor.rgba",512,512,1), tWall = texture("t_wall.rgba",512,512,1), tCeil = texture("t_ceil.rgba",512,512,1),
          tWood = texture("t_wood.rgba",512,512,1), tGrain = texture("t_grain.rgba",256,256,1), tFont = texture("font.rgba",256,128,0);
-  GLuint lmFloor[2] = { texture("lm_floor_day.rgba",384,384,0), texture("lm_floor_night.rgba",384,384,0) };
-  GLuint lmWall[2] = { texture("lm_wall_day.rgba",1024,1024,0), texture("lm_wall_night.rgba",1024,1024,0) };
-  probe[0] = load("probe_day.bin", NULL); probe[1] = load("probe_night.bin", NULL);
-  Mesh wallM = mesh("wall",0), floorM = mesh("floor",0), ceilM = mesh("ceil",0), detailM = mesh("detail",1), columnM = mesh("column",1),
-       propsWood = mesh("props_wood",1), propsOther = mesh("props_other",1), glow[2] = { mesh("glow_day",1), mesh("glow_night",1) },
-       gunBody = mesh("gun_body",0), gunSlide = mesh("gun_slide",0), gunMag = mesh("gun_mag",0),
+  struct { GLuint lmFloor[2], lmWall[2]; Mesh wall, floor, ceil, detail, column, wood, other, glow[2]; } maps[2];
+  for (int i = 0; i < 2; i++) {
+    const char *pre = i ? "b_" : ""; char name[48]; int width = LEVELS[i].n*3, lm = i ? 512 : 384;
+#define F(x) (snprintf(name, sizeof name, "%s%s", pre, x), name)
+    for (int n = 0; n < 2; n++) {
+      maps[i].lmFloor[n] = texture(F(n ? "lm_floor_night.rgba" : "lm_floor_day.rgba"), lm, lm, 0);
+      maps[i].lmWall[n] = texture(F(n ? "lm_wall_night.rgba" : "lm_wall_day.rgba"), 1024, 1024, 0);
+      probe[i][n] = load(F(n ? "probe_night.bin" : "probe_day.bin"), NULL);
+      maps[i].glow[n] = mesh(F(n ? "glow_night" : "glow_day"), width);
+    }
+    maps[i].wall = mesh(F("wall"), 0); maps[i].floor = mesh(F("floor"), 0); maps[i].ceil = mesh(F("ceil"), 0);
+    maps[i].detail = mesh(F("detail"), width); maps[i].column = mesh(F("column"), width); maps[i].wood = mesh(F("props_wood"), width); maps[i].other = mesh(F("props_other"), width);
+  }
+  Mesh gunBody = mesh("gun_body",0), gunSlide = mesh("gun_slide",0), gunMag = mesh("gun_mag",0),
        handR = mesh("hand_r",0), armR = mesh("arm_r",0), pkAmmo = mesh("pk_ammo",0), pkHealth = mesh("pk_health",0);
   static const char *hands[4] = { "wrap", "mag", "slap", "pinch" }, *parts[7] = { "hips", "torso", "head", "upper", "fore", "thigh", "shin" };
   Mesh handL[4], armL[4];
@@ -360,7 +403,7 @@ int main(void) {
   step("ready to draw");
   int frame = 0;
 #define TRACE(x) do { if (frame < 2) step(x); } while (0)
-  G.night = 1; G.chest = 1; game_hub();
+  G.night = 1; G.chest = 1; load_stash(); game_hub();
   int title = 1, paused = 0;
   SceUInt64 last = sceKernelGetProcessTimeWide(); unsigned before = 0; int lensOn = 1; float fps = 30;
   for (;;) {
@@ -376,11 +419,11 @@ int main(void) {
     } else if (paused) {
       if (hit & (SCE_CTRL_CROSS | SCE_CTRL_START)) paused = 0;
       else if (hit & SCE_CTRL_CIRCLE) { paused = 0; game_hub(); }
-    } else if (G.scene == SC_OVER) {
-      if (hit & SCE_CTRL_CROSS) game_zombies(); else if (hit & SCE_CTRL_CIRCLE) game_hub();
+    } else if (G.scene == SC_OVER || G.scene == SC_OUT) {
+      if (hit & SCE_CTRL_CROSS) { if (G.mode == MODE_DMZ) game_dmz(); else game_zombies(); } else if (hit & SCE_CTRL_CIRCLE) game_hub();
     } else if (hit & SCE_CTRL_START) paused = 1;
     else if ((hit & SCE_CTRL_CROSS) && G.scene == SC_HUB && G.station >= 0) {
-      if (G.station == 0) game_zombies(); else if (G.station == 1) G.hard = !G.hard; else G.night = !G.night;
+      if (G.station == 0) game_zombies(); else if (G.station == 1) G.hard = !G.hard; else if (G.station == 2) G.night = !G.night; else game_dmz();
       plat_sound(SND_SEAT, .6f, 1.3f, NULL, 0);
     }
     SceUInt64 now = sceKernelGetProcessTimeWide(); float dt = (now - last)/1000000.0f; last = now;
@@ -388,7 +431,8 @@ int main(void) {
     if (!paused && !title) game_step(&pad, dt > .05f ? .05f : dt);
     else if (title) { Pad still = {0}; game_step(&still, dt > .05f ? .05f : dt); }
 
-    int n = G.night; const float *fog = n ? FOG_NIGHT : FOG_DAY, *amb = n ? AMB_NIGHT : AMB_DAY;
+    if (G.banked) { save_stash(); G.banked = 0; }
+    int lv = G.level, n = G.night; const float *fog = n ? FOG_NIGHT : FOG_DAY, *amb = n ? AMB_NIGHT : AMB_DAY;
     float aspect = 960.0f/544.0f, gfov = 2*atanf(tanf(.73f)/aspect); gfov = gfov < .95f ? .95f : gfov > 1.25f ? 1.25f : gfov;
     Mat VP = mmul(mpersp(G.fov, aspect, .05f, 70), G.view), gunVP = mmul(mpersp(gfov, aspect, .008f, 5), G.view);
     float fwd[3] = { -sinf(G.cy)*cosf(G.cp), sinf(G.cp), -cosf(G.cy)*cosf(G.cp) };
@@ -404,13 +448,15 @@ int main(void) {
     float torch = G.night && G.chest ? .62f : 0;
     v3(lit.amb, amb[0], amb[1], amb[2]); v3(lit.dirCol, 0, 0, 0); v3(lit.ldir, 0, 1, 0);
     v4(lit.opt, 1, torch, G.flash*2.4f, 0);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, lmWall[n]); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tWall); draw(&wallM, NULL, &VP, 0);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, lmFloor[n]); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tFloor); draw(&floorM, NULL, &VP, 0);
-    glBindTexture(GL_TEXTURE_2D, tCeil); draw(&ceilM, NULL, &VP, 0);
-    glBindTexture(GL_TEXTURE_2D, tGrain); draw(&detailM, NULL, &VP, 0); draw(&glow[n], NULL, &VP, 0);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, maps[lv].lmWall[n]); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tWall); draw(&maps[lv].wall, NULL, &VP, 0);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, maps[lv].lmFloor[n]); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tFloor); draw(&maps[lv].floor, NULL, &VP, 0);
+    glBindTexture(GL_TEXTURE_2D, tCeil); draw(&maps[lv].ceil, NULL, &VP, 0);
+    glBindTexture(GL_TEXTURE_2D, tGrain); draw(&maps[lv].glow[n], NULL, &VP, 0);
+    cull_far = lv ? 34 : 0; draw(&maps[lv].detail, NULL, &VP, 0);
     v4(lit.opt, 0, torch, G.flash*2.4f, 0);
-    draw(&columnM, NULL, &VP, 1); draw(&propsOther, NULL, &VP, 1);
-    glBindTexture(GL_TEXTURE_2D, tWood); draw(&propsWood, NULL, &VP, 1);
+    cull_far = lv ? 46 : 0; draw(&maps[lv].column, NULL, &VP, 1); draw(&maps[lv].other, NULL, &VP, 1);
+    glBindTexture(GL_TEXTURE_2D, tWood); draw(&maps[lv].wood, NULL, &VP, 1);
+    cull_far = 0;
 
     /* zombies and what they drop */
     v4(lit.opt, 0, torch, G.flash*2.4f, 0); glBindTexture(GL_TEXTURE_2D, tGrain);
@@ -420,14 +466,22 @@ int main(void) {
       Mat m = mmul(mT(p->x, .02f + sinf(G.time*3)*.015f, p->z), mRY(G.time));
       light_from_probe(p->x, p->z, .12f, .1f); draw(p->kind ? &pkHealth : &pkAmmo, &m, NULL, 0);
     }
+    if (G.mode == MODE_DMZ && G.scene != SC_HUB) {
+      v4(lit.opt, 0, torch, G.flash*2.4f, 0); glUseProgram(lit.p); attribs(6); glBindTexture(GL_TEXTURE_2D, tGrain);
+      for (int i = 0; i < G.ncrates; i++) {
+        const Crate *cr = &G.crates[i]; if (hypotf(cr->x - G.x, cr->z - G.z) > 40) continue;
+        Mat m = mmul(mT(cr->x, 0, cr->z), mS(2.1f)); light_from_probe(cr->x, cr->z, cr->open ? 0 : .08f, .05f); draw(&pkAmmo, &m, NULL, 0);
+      }
+    }
     draw_bits(&VP);
+    if (G.mode == MODE_DMZ && G.scene != SC_HUB) draw_markers(&VP);
     if (G.scene == SC_HUB) draw_stations(&VP);
     TRACE("drew warehouse");
     /* light shafts */
     float shaft[4] = { n ? .3f : 1, n ? .42f : .93f, n ? .8f : .76f, n ? .05f : .085f };
-    for (unsigned i = 0; i < sizeof SKY/sizeof *SKY; i++) { float a[3] = { SKY[i][0], 3.58f, SKY[i][1] }, b[3] = { SKY[i][0]+.9f, 0, SKY[i][1]+.7f }; ribbon(a, b, 1.15f, 1.35f, shaft); }
+    for (int i = 0; i < LEVELS[lv].nsky; i++) { const float (*SKY)[2] = LEVELS[lv].sky; float a[3] = { SKY[i][0], 3.58f, SKY[i][1] }, b[3] = { SKY[i][0]+.9f, 0, SKY[i][1]+.7f }; ribbon(a, b, 1.15f, 1.35f, shaft); }
     shaft[3] *= .55f;
-    for (unsigned i = 0; i < sizeof WINDOWS/sizeof *WINDOWS; i++) { const float *w = WINDOWS[i]; float a[3] = { w[0]+w[2]*.05f, 2.65f, w[1]+w[3]*.05f }, b[3] = { w[0]+w[2]*2.6f, .3f, w[1]+w[3]*2.6f }; ribbon(a, b, .8f, 1.25f, shaft); }
+    for (int i = 0; i < LEVELS[lv].nwindows; i++) { const float *w = LEVELS[lv].windows[i]; float a[3] = { w[0]+w[2]*.05f, 2.65f, w[1]+w[3]*.05f }, b[3] = { w[0]+w[2]*2.6f, .3f, w[1]+w[3]*2.6f }; ribbon(a, b, .8f, 1.25f, shaft); }
     flush(&fx, &VP, 1);
 
     TRACE("drew light");
@@ -451,7 +505,7 @@ int main(void) {
       static const float tri[6] = { -1,-1, 3,-1, -1,3 };
       glUseProgram(lens.p); glBindBuffer(GL_ARRAY_BUFFER, 0); attribs(1); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, tri);
       glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, rtTex);
-      float low = G.hp < 60 ? (60 - G.hp)/110 : 0, dark = G.scene == SC_OVER ? .65f : paused ? .5f : title ? .4f : 0;
+      float low = G.hp < 60 ? (60 - G.hp)/110 : 0, dark = G.scene == SC_OVER || G.scene == SC_OUT ? .65f : paused ? .5f : title ? .4f : 0;
       v4(lens.p0, fmodf(G.time, 100), aspect, G.hurt*.7f + low, dark); v4(lens.p1, G.blur[0], G.blur[1], 1.0f/RT_W, 1.0f/RT_H);
       glDrawArrays(GL_TRIANGLES, 0, 3);
     }
@@ -466,37 +520,59 @@ int main(void) {
     snprintf(s, sizeof s, "%04d-%02d-%02d %02d:%02d:%02d", d.year, d.month, d.day, d.hour, d.minute, d.second); text(SCR_W-230, 22, 16, white, s);
     text(SCR_W-250, 44, 16, white, "CHEST CAM 4  X60392817");
     float amber[4] = {1,.78f,.3f,1}, green[4] = {.5f,1,.45f,1}, back[4] = {0,0,0,.75f};
-    snprintf(s, sizeof s, "TEST BUILD 4   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
+    snprintf(s, sizeof s, "TEST BUILD 5   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
     if (title) {
       panel(480, 250, 420, 150, back); flush(&fx, &ortho, 0);
-      centred(480, 170, 64, white, "CHEST CAM"); centred(480, 246, 24, green, "ZOMBIES"); centred(480, 330, 24, amber, "PRESS X TO START");
+      centred(480, 170, 64, white, "CHEST CAM"); centred(480, 246, 24, green, "ZOMBIES  -  DMZ"); centred(480, 330, 24, amber, "PRESS X TO START");
     } else if (paused) {
       centred(480, 190, 44, white, "PAUSED"); centred(480, 270, 24, white, "X  RESUME"); centred(480, 310, 24, white, "CIRCLE  BACK TO THE SAFE ROOM");
+      if (G.mode == MODE_DMZ) centred(480, 350, 18, amber, "LEAVING NOW LOSES THIS RUN'S LOOT");
+    } else if (G.scene == SC_OUT) {
+      centred(480, 160, 52, green, "EXTRACTED");
+      snprintf(s, sizeof s, "LOOT $%d     KILLS %d", G.loot, G.kills); centred(480, 250, 24, white, s);
+      snprintf(s, sizeof s, "STASH $%d", G.stash); centred(480, 286, 28, amber, s);
+      centred(480, 346, 24, amber, "X  GO BACK IN"); centred(480, 384, 24, white, "CIRCLE  BACK TO THE SAFE ROOM");
     } else if (G.scene == SC_OVER) {
       centred(480, 160, 52, red, "YOU DIED");
-      snprintf(s, sizeof s, "ROUND %d     KILLS %d     SCORE %d", G.round, G.kills, G.score); centred(480, 250, 24, white, s);
+      if (G.mode == MODE_DMZ) snprintf(s, sizeof s, "LOST $%d OF LOOT     KILLS %d", G.loot, G.kills); else snprintf(s, sizeof s, "ROUND %d     KILLS %d     SCORE %d", G.round, G.kills, G.score); centred(480, 250, 24, white, s);
       centred(480, 330, 24, amber, "X  TRY AGAIN"); centred(480, 368, 24, white, "CIRCLE  BACK TO THE SAFE ROOM");
     } else {
       snprintf(s, sizeof s, "R4 CARBINE  %d / %d", G.ammo, G.res); text(22, SCR_H-52, 20, G.ammo <= 8 ? amber : white, s);
       if (G.scene == SC_PLAY || G.scene == SC_DYING) {
-        snprintf(s, sizeof s, "ROUND %d", G.round); text(22, 58, 26, red, s);
-        snprintf(s, sizeof s, "ZOMBIES %d   SCORE %d", G.toSpawn + G.alive, G.score); text(22, 90, 16, white, s);
+        if (G.mode == MODE_DMZ) {
+          snprintf(s, sizeof s, "LOOT $%d", G.loot); text(22, 58, 26, amber, s);
+          snprintf(s, sizeof s, "THREAT %d   EXIT %dm", G.round, (int)hypotf(G.exitX - G.x, G.exitZ - G.z)); text(22, 90, 16, green, s);
+          float p[3] = { G.exitX, 2.2f, G.exitZ }, x, y;
+          if (G.exfil <= 0 && on_screen(&VP, p, lensOn, &x, &y)) centred(x, y, 18, green, "EXIT");
+          if (G.crate >= 0) {
+            centred(480, 390, 24, amber, "HOLD X TO SEARCH");
+            if (G.search > 0) { float bg[4] = {0,0,0,.6f}; box2d(380, 422, 200, 10, bg); box2d(380, 422, 200*G.search, 10, amber); flush(&fx, &ortho, 0); }
+          }
+          if (G.exfil > 0) {
+            int in = hypotf(G.exitX - G.x, G.exitZ - G.z) < 5;
+            snprintf(s, sizeof s, in ? "PICKUP IN %d" : "GET BACK TO THE SMOKE  %d", (int)ceilf(EXFIL_TIME - G.exfil)); centred(480, 92, 30, in ? green : red, s);
+          }
+        } else {
+          snprintf(s, sizeof s, "ROUND %d", G.round); text(22, 58, 26, red, s);
+          snprintf(s, sizeof s, "ZOMBIES %d   SCORE %d", G.toSpawn + G.alive, G.score); text(22, 90, 16, white, s);
+        }
         snprintf(s, sizeof s, "HEALTH %d%s", (int)ceilf(G.hp), G.hard ? "   HARDCORE" : ""); text(SCR_W-260, SCR_H-52, 20, G.hp < 40 ? red : white, s);
         text(SCR_W-500, SCR_H-24, 13, dim, "R FIRE  L AIM  SQUARE RELOAD  CIRCLE SLIDE");
       } else {
-        const char *name[STATIONS] = { "ZOMBIES", G.hard ? "HARDCORE: ON" : "HARDCORE: OFF", G.night ? "NIGHT" : "DAY" };
+        const char *name[STATIONS] = { "ZOMBIES", G.hard ? "HARDCORE: ON" : "HARDCORE: OFF", G.night ? "NIGHT" : "DAY", "DMZ" };
         for (int i = 0; i < STATIONS; i++) {
           float p[3] = { STATION_AT[i][0], 2.0f, STATION_AT[i][1] }, x, y;
-          if (sees(G.x, G.z, p[0], p[2]) && on_screen(&VP, p, lensOn, &x, &y)) centred(x, y, i == 0 ? 24 : 18, i == 0 ? green : i == 1 ? amber : white, name[i]);
+          if (sees(G.x, G.z, p[0], p[2]) && on_screen(&VP, p, lensOn, &x, &y)) centred(x, y, i == 0 || i == 3 ? 24 : 18, i == 0 ? green : i == 1 || i == 3 ? amber : white, name[i]);
         }
-        text(22, 58, 22, green, "SAFE ROOM");
-        if (G.station >= 0) centred(480, 400, 24, amber, G.station == 0 ? "PRESS X TO START ZOMBIES" : G.station == 1 ? "PRESS X TO TURN HARDCORE ON OR OFF" : "PRESS X TO SWITCH DAY AND NIGHT");
+        text(22, 58, 22, green, "SAFE ROOM"); snprintf(s, sizeof s, "STASH $%d", G.stash); text(22, 88, 18, amber, s);
+        if (G.station >= 0) centred(480, 400, 24, amber, G.station == 0 ? "PRESS X TO START ZOMBIES" : G.station == 1 ? "PRESS X TO TURN HARDCORE ON OR OFF" : G.station == 2 ? "PRESS X TO SWITCH DAY AND NIGHT" : "PRESS X TO GO INTO THE DMZ");
         text(SCR_W-500, SCR_H-24, 13, dim, "START PAUSE  UP LIGHT  SELECT LENS");
       }
-      if (G.msgT > 0 && G.station < 0) centred(480, 130, 30, white, G.msg);
+      if (G.msgT > 0 && G.station < 0) centred(480, 130, strlen(G.msg) > 26 ? 22 : 30, white, G.msg);
       if (G.aimK < .3f && G.scene != SC_DYING) { float at[3] = {480, 272, 0}, r[3] = {1,0,0}, u[3] = {0,1,0}, c[4] = {1,1,1,.55f}; sprite(at, 3, c, r, u); flush(&fx, &ortho, 0); }
     }
     glBindTexture(GL_TEXTURE_2D, tFont); flush(&txt, &ortho, 0);
+    if (G.mode == MODE_DMZ && G.scene == SC_PLAY && !paused) minimap(SCR_W - 22 - 32*MAP_PX, 72);
     TRACE("drew overlay");
     vglSwapBuffers(GL_FALSE);
     TRACE("frame shown");

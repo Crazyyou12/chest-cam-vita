@@ -4,7 +4,8 @@
 #include "sounds.h"
 typedef struct { float m[16]; } Mat;                 /* column major, like the browser game */
 typedef struct { float mx, my, lx, ly; int fire, aim, slide, reload, use; } Pad;
-enum { SC_HUB, SC_PLAY, SC_DYING, SC_OVER };
+enum { SC_HUB, SC_PLAY, SC_DYING, SC_OVER, SC_OUT };   /* SC_OUT: extracted from DMZ */
+enum { MODE_ROUNDS, MODE_DMZ };
 enum { Z_WALKER, Z_RUNNER, Z_BRUTE };
 enum { HAND_WRAP, HAND_MAG, HAND_SLAP, HAND_PINCH };
 enum { PART_HIPS, PART_TORSO, PART_HEAD, PART_UPPER_L, PART_FORE_L, PART_UPPER_R, PART_FORE_R, PART_THIGH_L, PART_SHIN_L, PART_THIGH_R, PART_SHIN_R, PARTS };
@@ -12,8 +13,11 @@ enum { PART_HIPS, PART_TORSO, PART_HEAD, PART_UPPER_L, PART_FORE_L, PART_UPPER_R
 #define MAXP 160
 #define MAXD 60
 #define MAXK 16
-#define STATIONS 3
-typedef struct { int used, type, model, limp, struck; float x, z, yaw, hp, speed, r, h, hr, dead, walk, move, flinch, atk, headTilt, groan, gone, seed, fall, head[3]; } Zombie;
+#define STATIONS 4   /* rounds, hardcore, day or night, DMZ */
+#define MAXC 18
+#define EXFIL_TIME 30.0f
+typedef struct { int used, type, model, limp, struck, alert; float x, z, yaw, hp, speed, r, h, hr, dead, walk, move, flinch, atk, headTilt, groan, gone, seed, fall, wander, head[3]; } Zombie;
+typedef struct { float x, z; int open; } Crate;
 typedef struct { float p[3], v[3], c[4], s, life, max; int add; } Part;
 typedef struct { float p[3], n[3], s; int blood; } Decal;
 typedef struct { int kind; float x, z, life; } Pickup;   /* kind 0 ammo, 1 medkit */
@@ -25,6 +29,8 @@ typedef struct {
   Mat cam, view, gun, slide, mag, handR, armR, handL, armL, loose;
   int handStyle, magVis, looseOn, station;             /* station: the hub choice you are standing at, or -1 */
   char msg[64]; float msgT;
+  int mode, level, loot, stash, banked, ncrates, crate;   /* crate: the one in reach, or -1. banked: the stash needs saving */
+  Crate crates[MAXC]; float search, exfil, exitX, exitZ;
   Zombie zed[MAXZ]; Part parts[MAXP]; int nparts; Decal decals[MAXD]; int ndecals, decalAt; Pickup pk[MAXK];
 } Game;
 extern Game G;
@@ -40,7 +46,8 @@ Mat mpersp(float fov, float aspect, float n, float f);
 void mxp(const Mat *m, const float *p, float *out);  /* transform a point */
 int sees(float ax, float az, float bx, float bz);
 void game_hub(void);                                 /* the safe room where you choose */
-void game_zombies(void);                             /* start a run */
+void game_zombies(void);                             /* start a run of rounds */
+void game_dmz(void);                                 /* go in, loot, get out */
 void game_step(const Pad *pad, float dt);
 void zombie_pose(const Zombie *a, Mat out[PARTS]);
 #endif

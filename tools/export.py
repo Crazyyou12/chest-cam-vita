@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Pulls the warehouse, carbine, hands, textures and baked lighting out of the browser game, so the Vita shows the same data."""
-import re,sys,base64,json,struct,os
+import re,sys,base64,json,struct,os,random
 from playwright.sync_api import sync_playwright
 src,out=sys.argv[1],sys.argv[2]
 page=out+'/../_page.html'
@@ -11,7 +11,71 @@ for a,b in [('k<900;k++){const c=pick(open)','k<260;k++){const c=pick(open)'),("
   ('return this.grid(24,10,(i,j)=>','return this.grid(14,5,(i,j)=>'),('{n:8});detailB','{n:6});detailB'),
   ('const n=o.n||14,m=Math.max(6,n*.6|0);','const n=Math.min(10,o.n||10),m=Math.max(5,n*.6|0);')]:
     assert text.count(a)>=1,a; text=text.replace(a,b)
-open(page,'w').write('<!doctype html><meta charset="utf-8"><body>'+text+'</body>')
+def big_map(n=32,seed=5):
+    """A 96 m square yard of containers and buildings; every open square can be reached."""
+    R=random.Random(seed);g=[['#' if i in(0,n-1) or j in(0,n-1) else '.' for i in range(n)] for j in range(n)]
+    def clear(x0,y0,w,h): return all(g[j][i]=='.' for j in range(y0,y0+h) for i in range(x0,x0+w))
+    def keep(i,j): return (i<5 and j<5) or (i>n-7 and j>n-7)        # the way in and the way out stay open
+    made=0
+    for _ in range(4000):                                           # buildings with two doorways
+        if made>=6: break
+        w,h=R.randint(5,7),R.randint(5,6);x,y=R.randint(2,n-2-w),R.randint(2,n-2-h)
+        if not clear(x-1,y-1,w+2,h+2) or any(keep(i,j) for i in(x,x+w-1) for j in(y,y+h-1)): continue
+        for i in range(x,x+w): g[y][i]=g[y+h-1][i]='#'
+        for j in range(y,y+h): g[j][x]=g[j][x+w-1]='#'
+        a,b=R.sample(range(4),2)
+        for d in(a,b):
+            if d<2: g[y if d==0 else y+h-1][R.randint(x+1,x+w-2)]='.'
+            else: g[R.randint(y+1,y+h-2)][x if d==2 else x+w-1]='.'
+        made+=1
+    made=0
+    for _ in range(4000):                                           # containers and cover
+        if made>=34: break
+        w,h=R.choice([(1,2),(2,1),(1,3),(3,1),(2,2),(1,1)]);x,y=R.randint(2,n-2-w),R.randint(2,n-2-h)
+        if not clear(x-1,y-1,w+2,h+2) or keep(x,y) or keep(x+w-1,y+h-1): continue
+        for j in range(y,y+h):
+            for i in range(x,x+w): g[j][i]='#'
+        made+=1
+    seen={(1,1)};q=[(1,1)]
+    for i,j in q:
+        for c in((i+1,j),(i-1,j),(i,j+1),(i,j-1)):
+            if c not in seen and g[c[1]][c[0]]=='.': seen.add(c);q.append(c)
+    for j in range(n):
+        for i in range(n):
+            if g[j][i]=='.' and (i,j) not in seen: g[j][i]='#'
+    return [''.join(r) for r in g]
+def big_page(t):
+    n=32;m=big_map(n)
+    def cells(k,step,off): return [[i,j] for j in range(off,n-1,step) for i in range(off,n-1,step) if m[j][i]=='.']
+    lamps=cells(m,5,3);sky=cells(m,9,5)
+    wins=[[i,0,0,1] for i in range(3,n-2,4)]+[[i,n-1,0,-1] for i in range(5,n-2,4)]+[[0,j,1,0] for j in range(4,n-2,5)]+[[n-1,j,-1,0] for j in range(3,n-2,5)]
+    def sub(a,b,c=1):
+        nonlocal t
+        assert t.count(a)==c,(a,t.count(a)); t=t.replace(a,b)
+    a=t.index('const MAP=[');b=t.index('const N=16,');t=t[:a]+'const MAP='+json.dumps(m)+';\n'+t[b:]
+    sub('const N=16,','const N=32,')
+    a=t.index('const LAMPS=[');b=t.index('const SKY=',a);t=t[:a]+'const LAMPS='+json.dumps(lamps)+'.map(([i,j])=>({x:(i+.5)*C,z:(j+.5)*C}));\n'+t[b:]
+    sub('const SKY=[[3,2],[11,10],[2,8]]','const SKY='+json.dumps(sky))
+    sub('[[3,0,0,1],[9,0,0,1],[13,0,0,1],[0,4,1,0],[0,9,1,0],[0,13,1,0],[15,3,-1,0],[15,10,-1,0],[5,15,0,-1],[9,15,0,-1],[13,15,0,-1]]',json.dumps(wins))
+    sub('sr()>.26)','sr()>.2)')
+    sub('k<260;k++){const c=pick(open)','k<450;k++){const c=pick(open)')
+    # sharper floor light over the larger ground, and smaller wall tiles so every wall fits in one picture
+    sub('const R=384,f=cv(R)','const R=512,f=cv(R)')
+    sub('const tx=k%30*34,ty=(k/30|0)*40;','const tx=k%60*17,ty=(k/60|0)*20;')
+    sub('U=(u,v)=>[(tx+1+u*32)/1024,(ty+1+v*38)/1024]','U=(u,v)=>[(tx+1+u*15)/1024,(ty+1+v*18)/1024]')
+    sub('for(let y=0;y<40;y++)for(let x=0;x<34;x++){','for(let y=0;y<20;y++)for(let x=0;x<17;x++){')
+    sub('const u=clamp((x-.5)/32,.02,.98),v=clamp((y-.5)/38,0,1)','const u=clamp((x-.5)/15,.02,.98),v=clamp((y-.5)/18,0,1)')
+    # far more of everything is in view, so each piece gets fewer triangles
+    sub('for(const y of[.02,.95,H-.06])columnB.torus','for(const y of[.95])columnB.torus')
+    sub('const n=Math.min(10,o.n||10),m=Math.max(5,n*.6|0);','const n=Math.min(7,o.n||7),m=Math.max(4,n*.6|0);')
+    sub('return this.grid(14,5,(i,j)=>','return this.grid(9,4,(i,j)=>')
+    sub('{n:24,cap:.04,s:.3}','{n:9,cap:.04,s:.3}')
+    sub('{n:14,sub:2,s:.05}','{n:7,sub:1,s:.05}')
+    for a in('{ch:.02});','{ch:.012});','{ch:.008});'):
+        k=t.count(a); assert k; t=t.replace(a,a[:-3]+',flat:true});')
+    faces=sum(1 for j in range(n) for i in range(n) if m[j][i]=='#' for a,b in((1,0),(-1,0),(0,1),(0,-1)) if 0<=i+a<n and 0<=j+b<n and m[j+b][i+a]=='.')
+    assert faces<=60*51,faces; print('big map: wall faces',faces,'open squares',sum(r.count('.') for r in m)); print('\n'.join(m))
+    return t
 JS=r"""()=>{
 const F={},b64=a=>{const u=new Uint8Array(a.buffer,a.byteOffset,a.byteLength);let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s)};
 const read=(m,M)=>{if(!m||!m.n)return new Float32Array(0);const a=new Float32Array(m.n*15);gl.bindBuffer(gl.ARRAY_BUFFER,m.b);gl.getBufferSubData(gl.ARRAY_BUFFER,0,a);
@@ -20,13 +84,16 @@ const tex=(name,t,S)=>{const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAM
 const mesh=(n,m,M)=>F[n+'.mesh']=b64(read(m,M));
 mesh('wall',M_wall);mesh('floor',M_floor);mesh('ceil',M_ceil);mesh('detail',M_detail);mesh('column',M_column);
 tex('t_floor',TX.floor,512);tex('t_wall',TX.wall,512);tex('t_ceil',TX.ceil,512);tex('t_wood',TX.wood,512);tex('t_grain',TX.grain,256);
-const G0=64,info={};
+const G0=SIZE>60?128:64,info={};
+if(SIZE>60){const B0=Build.prototype.box;Build.prototype.box=function(w,h,d,p,c,o={}){return B0.call(this,w,h,d,p,c,{...o,ch:.001,flat:true})}}
 for(const night of[0,1]){const k=night?'night':'day';bakeStamp='';bake(!!night,true);
-  tex('lm_floor_'+k,lmFloor,384);tex('lm_wall_'+k,lmWall,1024);mesh('glow_'+k,M_glow);
+  tex('lm_floor_'+k,lmFloor,SIZE>60?512:384);tex('lm_wall_'+k,lmWall,1024);mesh('glow_'+k,M_glow);
   const g=new Float32Array(G0*G0*9);for(let j=0;j<G0;j++)for(let i=0;i<G0;i++){const l=probe((i+.5)/G0*SIZE,(j+.5)/G0*SIZE,1.35);g.set([...l.amb,...l.dirCol,...l.dir],(j*G0+i)*9)}
   F['probe_'+k+'.bin']=b64(g);info[k]={amb:ambient.slice(),fog:fogColor.slice()}}
 const wood=[],other=[];for(const p of props){(p.kind==='crate'?wood:other).push(read(p.mesh,p.m))}
 for(const[n,l]of[['props_wood',wood],['props_other',other]]){const a=new Float32Array(l.reduce((s,x)=>s+x.length,0));let o=0;for(const x of l){a.set(x,o);o+=x.length}F[n+'.mesh']=b64(a)}
+info.props=props.map(p=>[p.x,p.z,p.hw]);info.prop_h=props.map(p=>p.h);info.map=MAP;info.sky=SKY;info.windows=WINDOWS;
+if(SIZE>60)return{F,info};
 const g=makeGun('carbine'),w=g.m;
 mesh('pk_ammo',PICKUP.ammo);mesh('pk_health',PICKUP.health);
 /* zombies with fewer sides, so a dozen of them fit on the Vita */
@@ -51,15 +118,20 @@ mesh('hand_r',HAND_R.hand);mesh('arm_r',HAND_R.arm);const L=HANDS[w.style];
 F['font.rgba']=(()=>{const c=document.createElement('canvas');c.width=256;c.height=128;const x=c.getContext('2d');x.font='bold 16px monospace';x.textBaseline='top';x.fillStyle='#fff';
   for(let i=0;i<95;i++)x.fillText(String.fromCharCode(32+i),(i%16)*16+2,(i/16|0)*21+2);return b64(x.getImageData(0,0,256,128).data)})();
 info.gun={hip:w.hip,sight:w.sight,ads:w.ads,muzzle:w.muzzle,lhand:w.lhand,well:w.well,wr:HAND_R.w,wl:L.w,under:g.att.under,sight_type:g.att.sight,rate:g.d.rate,mag:g.cap,res:g.res,kick:g.d.kick};
-info.props=props.map(p=>[p.x,p.z,p.hw]);info.prop_h=props.map(p=>p.h);info.map=MAP;info.sky=SKY;info.windows=WINDOWS;
 return{F,info}}"""
-with sync_playwright() as p:
-    b=p.chromium.launch(args=['--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist'])
-    pg=b.new_page();pg.set_default_timeout(300000)
-    pg.route(re.compile(r'https://fonts\..*'),lambda r:r.abort())
-    pg.goto('file://'+os.path.abspath(page));pg.wait_for_timeout(1500)
-    r=pg.evaluate(JS);b.close()
-os.remove(page)
+def run(html):
+    open(page,'w').write('<!doctype html><meta charset="utf-8"><body>'+html+'</body>')
+    with sync_playwright() as p:
+        b=p.chromium.launch(args=['--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist'])
+        pg=b.new_page();pg.set_default_timeout(900000);errors=[]
+        pg.on('pageerror',lambda e:errors.append(str(e)))
+        pg.route(re.compile(r'https://fonts\..*'),lambda r:r.abort())
+        pg.goto('file://'+os.path.abspath(page));pg.wait_for_timeout(1500)
+        r=pg.evaluate(JS);b.close()
+    os.remove(page);assert not errors,errors
+    return r
+big=run(big_page(text));r=run(text)
+for n,d in big['F'].items(): r['F']['b_'+n]=d
 for n,d in r['F'].items():
     data=base64.b64decode(d);open(out+'/'+n,'wb').write(data)
     print(n,len(data)//180 if n.endswith('.mesh') else len(data))
@@ -72,7 +144,6 @@ for k in ('ads','rate','kick'):h.append(f'#define GUN_{k.upper()} {f(float(G[k])
 h.append(f'#define GUN_MAG {int(G["mag"])}\n#define GUN_RES {int(G["res"])}')
 for k in ('day','night'):
     h.append(f'static const float AMB_{k.upper()}[]={f(I[k]["amb"])};\nstatic const float FOG_{k.upper()}[]={f(I[k]["fog"])};')
-h.append('static const float PROP_H[]={'+','.join(f(float(v)) for v in I['prop_h'])+'};')
 h.append('static const float ZSCALE[]='+f([float(v) for v in I['scales']])+';')
 h.append('static const float WRISTS[4][3]={'+','.join(f(q) for q in I['wrists'])+'};')
 B=I['bolt'];h.append(f'#define BOLT_RACK {B["rack"]}\n#define BOLT_PULL {f(float(B["pull"]))}\nstatic const float BOLT_P[]={f(B["p"])};\nstatic const float MAG_AXIS[]={f(B["axis"])};')
@@ -81,9 +152,13 @@ for n,first,count in I['snd']: sh.append(f'#define SND_{n.upper()} {first}\n#def
 sh.append(f'#define SND_TOTAL {len(I["offs"])}')
 sh.append('static const int SND_OFF[][2]={'+','.join('{%d,%d}'%tuple(q) for q in I['offs'])+'};')
 open(out+'/../src/sounds.h','w').write('\n'.join(sh)+'\n')
-h.append('static const float PROPS[][3]={'+','.join(f(q) for q in I['props'])+'};')
-h.append('static const char *MAP[]={'+','.join(f'"{q}"' for q in I['map'])+'};')
-h.append('static const float SKY[][2]={'+','.join(f([q['x'],q['z']]) for q in I['sky'])+'};')
-h.append('static const float WINDOWS[][4]={'+','.join(f([q['x'],q['z'],float(q['a']),float(q['b'])]) for q in I['windows'])+'};')
+h.append('typedef struct { int n; const char *const *map; const float (*props)[3]; const float *prop_h; int nprops; const float (*sky)[2]; int nsky; const float (*windows)[4]; int nwindows; } Level;')
+for i,L in enumerate((I,big['info'])):
+    h.append(f'static const char *const MAP{i}[]={{'+','.join(f'"{q}"' for q in L['map'])+'};')
+    h.append(f'static const float PROPS{i}[][3]={{'+','.join(f(q) for q in L['props'])+'};')
+    h.append(f'static const float PROP_H{i}[]={{'+','.join(f(float(v)) for v in L['prop_h'])+'};')
+    h.append(f'static const float SKY{i}[][2]={{'+','.join(f([q['x'],q['z']]) for q in L['sky'])+'};')
+    h.append(f'static const float WINDOWS{i}[][4]={{'+','.join(f([q['x'],q['z'],float(q['a']),float(q['b'])]) for q in L['windows'])+'};')
+h.append('static const Level LEVELS[2]={'+','.join('{%d,MAP%d,PROPS%d,PROP_H%d,%d,SKY%d,%d,WINDOWS%d,%d}'%(len(L['map']),i,i,i,len(L['props']),i,len(L['sky']),i,len(L['windows'])) for i,L in enumerate((I,big['info'])))+'};')
 open(out+'/../src/level.h','w').write('\n'.join(h)+'\n')
 print(G)
