@@ -1,0 +1,335 @@
+/* PS Vita layer: controller, files and drawing with vitaGL. Shaders are the browser game's, rewritten in Cg. */
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/clib.h>
+#include <psp2/ctrl.h>
+#include <psp2/power.h>
+#include <psp2/rtc.h>
+#include <psp2/io/stat.h>
+#include <vitaGL.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "game.h"
+#include "level.h"
+
+int _newlib_heap_size_user = 128*1024*1024;
+
+#define SCR_W 960
+#define SCR_H 544
+#define RT_W 720
+#define RT_H 408
+#define STR 15
+
+static void logf_(const char *a, const char *b) {
+  sceIoMkdir("ux0:data/chestcam", 0777);
+  FILE *f = fopen("ux0:data/chestcam/log.txt", "a"); if (!f) return;
+  fprintf(f, "%s %s\n", a, b); fclose(f);
+}
+static void *load(const char *name, int *size) {
+  char path[128]; snprintf(path, sizeof path, "app0:data/%s", name);
+  FILE *f = fopen(path, "rb"); if (!f) { logf_("missing", name); sceKernelExitProcess(0); }
+  fseek(f, 0, SEEK_END); int n = ftell(f); fseek(f, 0, SEEK_SET);
+  void *p = malloc(n ? n : 1); if (!p || (int)fread(p, 1, n, f) != n) { logf_("could not read", name); sceKernelExitProcess(0); }
+  fclose(f); if (size) *size = n; return p;
+}
+static GLuint texture(const char *name, int w, int h, int repeat) {
+  void *px = load(name, NULL); GLuint t; glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px); free(px);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  if (repeat) glGenerateMipmap(GL_TEXTURE_2D);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, repeat ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+  return t;
+}
+
+/* ---------------- shaders ---------------- */
+static const char *LIT_V =
+"void main(float3 aP, float3 aN, float3 aC, float2 aUV, float2 aUV2, float2 aM,\n"
+" uniform float4 vp0, uniform float4 vp1, uniform float4 vp2, uniform float4 vp3, uniform float4 m0, uniform float4 m1, uniform float4 m2,\n"
+" out float4 pos : POSITION, out float3 W : TEXCOORD0, out float3 N : TEXCOORD1, out float3 C : TEXCOORD2, out float4 UV : TEXCOORD3, out float2 M : TEXCOORD4) {\n"
+" float4 p = float4(aP, 1.0); W = float3(dot(m0, p), dot(m1, p), dot(m2, p)); float4 w = float4(W, 1.0);\n"
+" pos = float4(dot(vp0, w), dot(vp1, w), dot(vp2, w), dot(vp3, w));\n"
+" N = float3(dot(m0.xyz, aN), dot(m1.xyz, aN), dot(m2.xyz, aN)); C = aC; UV = float4(aUV, aUV2); M = aM; }\n";
+static const char *LIT_F =
+"float4 main(float3 W : TEXCOORD0, float3 N : TEXCOORD1, float3 C : TEXCOORD2, float4 UV : TEXCOORD3, float2 M : TEXCOORD4,\n"
+" uniform sampler2D tex : TEXUNIT0, uniform sampler2D lm : TEXUNIT1, uniform float4 opt, uniform float3 amb, uniform float3 dirCol, uniform float3 ldir,\n"
+" uniform float3 eye, uniform float3 torchPos, uniform float3 torchDir, uniform float3 flashPos, uniform float3 fogCol) : COLOR {\n"
+" float useLM = opt.x, torch = opt.y, flash = opt.z;\n"
+" float3 n = normalize(N); float3 alb = tex2D(tex, UV.xy).rgb*C; float3 L;\n"
+" if (useLM > 0.5) L = tex2D(lm, UV.zw).rgb*2.0; else L = amb*(0.8+0.3*n.y) + dirCol*max(dot(n, ldir), 0.0);\n"
+" float3 tc = eye - W; float dist = length(tc); float3 V = tc/dist;\n"
+" float3 f = flashPos - W; float fd = dot(f, f) + 0.001; L += float3(1.0, 0.66, 0.34)*(flash*max(dot(n, f*rsqrt(fd)), 0.15)/(1.0 + fd*0.4));\n"
+" float3 t = W - torchPos; float td = length(t) + 0.001; float ca = dot(t/td, torchDir);\n"
+" float cone = smoothstep(0.9, 0.945, ca)*0.75 + smoothstep(0.74, 0.93, ca)*0.3;\n"
+" L += float3(1.0, 0.96, 0.9)*(torch*cone*max(dot(n, -t/td), 0.05)*1.6/(1.0 + td*td*0.014));\n"
+" float3 col = alb*L;\n"
+" if (M.x > 0.0) { float3 h = normalize(ldir + V); col += (dirCol + amb*0.4 + flash*0.15)*(pow(max(dot(n, h), 0.0), 30.0)*M.x) + (amb + dirCol*0.3)*(pow(1.0 - max(dot(n, V), 0.0), 3.0)*M.x*0.55); }\n"
+" col = lerp(col, C, M.y); col = lerp(col, fogCol, (1.0 - exp(-max(dist - 4.0, 0.0)*0.02))*(1.0 - M.y));\n"
+" return float4(col, 1.0); }\n";
+static const char *FX_V =
+"void main(float3 aP, float2 aUV, float4 aC, uniform float4 vp0, uniform float4 vp1, uniform float4 vp2, uniform float4 vp3,\n"
+" out float4 pos : POSITION, out float2 U : TEXCOORD0, out float4 C : TEXCOORD1) {\n"
+" float4 p = float4(aP, 1.0); pos = float4(dot(vp0, p), dot(vp1, p), dot(vp2, p), dot(vp3, p)); U = aUV; C = aC; }\n";
+static const char *FX_F =
+"float4 main(float2 U : TEXCOORD0, float4 C : TEXCOORD1) : COLOR { float a = 1.0 - smoothstep(0.0, 1.0, length(U)); return float4(C.rgb, C.a*a); }\n";
+static const char *TXT_F =
+"float4 main(float2 U : TEXCOORD0, float4 C : TEXCOORD1, uniform sampler2D tex : TEXUNIT0) : COLOR { return float4(C.rgb, C.a*tex2D(tex, U).a); }\n";
+static const char *QUAD_V =
+"void main(float2 aP, out float4 pos : POSITION, out float2 v : TEXCOORD0) { v = aP*0.5 + 0.5; pos = float4(aP, 0.0, 1.0); }\n";
+static const char *LENS_F =
+"float4 main(float2 v : TEXCOORD0, uniform sampler2D tex : TEXUNIT0, uniform float4 p0, uniform float4 p1) : COLOR {\n"
+" float time = p0.x, asp = p0.y; float2 blur = p1.xy, px = p1.zw;\n"
+" float2 p = v*2.0 - 1.0; float2 a = float2(p.x*asp, p.y)/sqrt(asp*asp + 1.0); float r = dot(a, a);\n"
+" float2 u = p*(1.0 + 0.56*r)/1.43*0.5 + 0.5; u.x += blur.x*(v.y - 0.5)*2.6;\n"
+" float2 ca = (u - 0.5)*(r*0.022); float3 mid = tex2D(tex, u).rgb;\n"
+" float3 c = float3(tex2D(tex, u + ca).r, mid.g, tex2D(tex, u - ca).b);\n"
+" float3 mb = (tex2D(tex, u + blur).rgb + tex2D(tex, u - blur).rgb)*0.5; c = lerp(c, mb, clamp(length(blur)*80.0, 0.0, 0.8));\n"
+" c = max((c - 0.45)*1.1 + 0.47, 0.0); c = c/(1.0 + max(c - 0.78, 0.0)*0.4);\n"
+" c = max((c - 0.45)*1.1 + 0.47, 0.0); c = c/(1.0 + max(c - 0.78, 0.0)*0.4);\n"
+" float l = dot(c, float3(0.299, 0.587, 0.114)); c = lerp(float3(l, l, l), c, 0.68)*float3(0.975, 1.012, 0.97); c = c*0.955 + 0.022;\n"
+" float2 g = frac(floor(v*float2(720.0, 408.0))*float2(0.1031, 0.1137) + frac(time*7.3)*9.1); g += dot(g, g.yx + 19.19);\n"
+" c += (frac((g.x + g.y)*g.x) - 0.5)*(0.038 + 0.06*max(0.0, 0.3 - l));\n"
+" c *= 1.0 - smoothstep(0.36, 0.95, r)*0.6;\n"
+" float2 e = abs(u - 0.5)*2.0; c *= (1.0 - smoothstep(0.955, 1.005, max(e.x, e.y)))*(1.0 - smoothstep(0.93, 1.02, r));\n"
+" return float4(c, 1.0); }\n";
+
+typedef struct { GLuint p; GLint vp[4], m[3], opt, amb, dirCol, ldir, eye, torchPos, torchDir, flashPos, fogCol, p0, p1; } Prog;
+static Prog lit, fx, txt, lens;
+static Prog program(const char *vs, const char *fs, const char **attrs, int n) {
+  Prog P; memset(&P, 0, sizeof P); P.p = glCreateProgram();
+  const char *src[2] = { vs, fs }; GLenum type[2] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
+  for (int i = 0; i < 2; i++) {
+    GLuint s = glCreateShader(type[i]); glShaderSource(s, 1, &src[i], NULL); glCompileShader(s);
+    GLint ok = 0; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) { char msg[1024] = {0}; glGetShaderInfoLog(s, sizeof msg - 1, NULL, msg); logf_("shader", msg); }
+    glAttachShader(P.p, s);
+  }
+  for (int i = 0; i < n; i++) glBindAttribLocation(P.p, i, attrs[i]);
+  glLinkProgram(P.p);
+  static const char *vpn[4] = {"vp0","vp1","vp2","vp3"}, *mn[3] = {"m0","m1","m2"};
+  for (int i = 0; i < 4; i++) P.vp[i] = glGetUniformLocation(P.p, vpn[i]);
+  for (int i = 0; i < 3; i++) P.m[i] = glGetUniformLocation(P.p, mn[i]);
+#define U(f) P.f = glGetUniformLocation(P.p, #f)
+  U(opt); U(amb); U(dirCol); U(ldir); U(eye); U(torchPos); U(torchDir); U(flashPos); U(fogCol); U(p0); U(p1);
+  return P;
+}
+static void set_rows(const GLint *loc, const Mat *m, int rows) {
+  for (int r = 0; r < rows; r++) { float v[4] = { m->m[r], m->m[r+4], m->m[r+8], m->m[r+12] }; glUniform4fv(loc[r], 1, v); }
+}
+static void v3(GLint loc, float a, float b, float c) { float v[3] = {a,b,c}; glUniform3fv(loc, 1, v); }
+static void v4(GLint loc, float a, float b, float c, float d) { float v[4] = {a,b,c,d}; glUniform4fv(loc, 1, v); }
+
+/* ---------------- meshes: split into blocks so that what is behind the camera is skipped ---------------- */
+#define CELLS 6
+typedef struct { GLuint vbo; int nblock; struct { int first, count; float lo[3], hi[3]; } block[CELLS*CELLS]; } Mesh;
+static Mesh mesh(const char *name, int split) {
+  char file[64]; snprintf(file, sizeof file, "%s.mesh", name);
+  int size; float *a = load(file, &size); int tris = size/(STR*4*3);
+  Mesh M; memset(&M, 0, sizeof M);
+  float *out = malloc(size ? size : 1); int *cell = malloc((tris ? tris : 1)*sizeof(int)), at = 0;
+  for (int t = 0; t < tris; t++) {
+    float *v = a + t*STR*3;
+    int i = split ? (int)((v[0] + v[STR] + v[2*STR])/3/48*CELLS) : 0, j = split ? (int)((v[2] + v[STR+2] + v[2*STR+2])/3/48*CELLS) : 0;
+    i = i < 0 ? 0 : i >= CELLS ? CELLS-1 : i; j = j < 0 ? 0 : j >= CELLS ? CELLS-1 : j; cell[t] = j*CELLS + i;
+  }
+  for (int c = 0; c < CELLS*CELLS; c++) {
+    int first = at; float lo[3] = {1e9f,1e9f,1e9f}, hi[3] = {-1e9f,-1e9f,-1e9f};
+    for (int t = 0; t < tris; t++) if (cell[t] == c) {
+      memcpy(out + at*STR, a + t*STR*3, STR*3*4);
+      for (int k = 0; k < 3; k++) for (int q = 0; q < 3; q++) { float p = out[(at+k)*STR+q]; if (p < lo[q]) lo[q] = p; if (p > hi[q]) hi[q] = p; }
+      at += 3;
+    }
+    if (at > first) { M.block[M.nblock].first = first; M.block[M.nblock].count = at - first; memcpy(M.block[M.nblock].lo, lo, 12); memcpy(M.block[M.nblock].hi, hi, 12); M.nblock++; }
+  }
+  glGenBuffers(1, &M.vbo); glBindBuffer(GL_ARRAY_BUFFER, M.vbo); glBufferData(GL_ARRAY_BUFFER, size, out, GL_STATIC_DRAW);
+  free(a); free(out); free(cell); return M;
+}
+static int visible(const Mat *vp, const float *lo, const float *hi) {
+  int out[5] = {0};
+  for (int k = 0; k < 8; k++) {
+    float x = k&1 ? hi[0] : lo[0], y = k&2 ? hi[1] : lo[1], z = k&4 ? hi[2] : lo[2], c[4];
+    for (int r = 0; r < 4; r++) c[r] = vp->m[r]*x + vp->m[r+4]*y + vp->m[r+8]*z + vp->m[r+12];
+    out[0] += c[0] < -c[3]; out[1] += c[0] > c[3]; out[2] += c[1] < -c[3]; out[3] += c[1] > c[3]; out[4] += c[3] < 0;
+  }
+  for (int i = 0; i < 5; i++) if (out[i] == 8) return 0;
+  return 1;
+}
+static void pointers(int first) {
+  static const int size[6] = {3,3,3,2,2,2}, off[6] = {0,3,6,9,11,13};
+  for (int i = 0; i < 6; i++) glVertexAttribPointer(i, size[i], GL_FLOAT, GL_FALSE, STR*4, (const void*)(size_t)((first*STR + off[i])*4));
+}
+static void attribs(int n) { for (int i = 0; i < 6; i++) if (i < n) glEnableVertexAttribArray(i); else glDisableVertexAttribArray(i); }
+static float *probe[2];
+static void light_from_probe(float x, float z, float lift_amb, float lift_dir) {
+  int i = (int)(x/48*64), j = (int)(z/48*64); i = i < 0 ? 0 : i > 63 ? 63 : i; j = j < 0 ? 0 : j > 63 ? 63 : j;
+  const float *p = probe[G.night] + (j*64 + i)*9;
+  v3(lit.amb, p[0]*(lift_amb ? 1.15f : 1) + lift_amb, p[1]*(lift_amb ? 1.15f : 1) + lift_amb, p[2]*(lift_amb ? 1.15f : 1) + lift_amb);
+  v3(lit.dirCol, p[3] + lift_dir, p[4] + lift_dir, p[5] + lift_dir);
+  v3(lit.ldir, p[6], p[7], p[8]);
+}
+static int drawn;
+static void draw(const Mesh *M, const Mat *model, const Mat *vp, int probe_each) {
+  Mat I = mT(0,0,0); const Mat *m = model ? model : &I;
+  glBindBuffer(GL_ARRAY_BUFFER, M->vbo); set_rows(lit.m, m, 3);
+  for (int b = 0; b < M->nblock; b++) {
+    if (vp && !visible(vp, M->block[b].lo, M->block[b].hi)) continue;
+    if (probe_each) light_from_probe((M->block[b].lo[0] + M->block[b].hi[0])/2, (M->block[b].lo[2] + M->block[b].hi[2])/2, 0, 0);
+    /* large runs go in pieces the GPU library can index */
+    for (int done = 0; done < M->block[b].count; done += 49152) {
+      int n = M->block[b].count - done; if (n > 49152) n = 49152;
+      pointers(M->block[b].first + done); glDrawArrays(GL_TRIANGLES, 0, n); drawn += n/3;
+    }
+  }
+}
+
+/* ---------------- sprites, light shafts and text ---------------- */
+static float fxv[4000*9]; static int nfx;
+static void fx_vertex(const float *p, float u, float v, const float *c) { if (nfx >= 4000) return; float *o = fxv + nfx++*9; o[0]=p[0]; o[1]=p[1]; o[2]=p[2]; o[3]=u; o[4]=v; memcpy(o+5, c, 16); }
+static void fx_quad(float p[4][3], const float uv[4][2], const float *c) { static const int order[6] = {0,1,2,0,2,3}; for (int i = 0; i < 6; i++) { int k = order[i]; fx_vertex(p[k], uv[k][0], uv[k][1], c); } }
+static const float SQ[4][2] = {{-1,-1},{1,-1},{1,1},{-1,1}};
+static void sprite(const float *at, float s, const float *c, const float *right, const float *up) {
+  float p[4][3]; for (int k = 0; k < 4; k++) for (int q = 0; q < 3; q++) p[k][q] = at[q] + right[q]*SQ[k][0]*s + up[q]*SQ[k][1]*s;
+  fx_quad(p, SQ, c);
+}
+static void ribbon(const float *a, const float *b, float wa, float wb, const float *c) {
+  float d[3] = { b[0]-a[0], b[1]-a[1], b[2]-a[2] }, e[3] = { a[0]-G.eye[0], a[1]-G.eye[1], a[2]-G.eye[2] };
+  float s[3] = { d[1]*e[2]-d[2]*e[1], d[2]*e[0]-d[0]*e[2], d[0]*e[1]-d[1]*e[0] }, l = sqrtf(s[0]*s[0]+s[1]*s[1]+s[2]*s[2]); if (l < 1e-6f) return;
+  for (int q = 0; q < 3; q++) s[q] /= l;
+  float p[4][3], r[4][3];
+  for (int q = 0; q < 3; q++) { p[0][q] = a[q]-s[q]*wa; p[1][q] = a[q]; p[2][q] = b[q]; p[3][q] = b[q]-s[q]*wb; r[0][q] = a[q]; r[1][q] = a[q]+s[q]*wa; r[2][q] = b[q]+s[q]*wb; r[3][q] = b[q]; }
+  const float u1[4][2] = {{1,0},{0,0},{0,.55f},{1,.55f}}, u2[4][2] = {{0,0},{1,0},{1,.55f},{0,.55f}};
+  fx_quad(p, u1, c); fx_quad(r, u2, c);
+}
+static void flush(const Prog *P, const Mat *vp, int additive) {
+  if (!nfx) return;
+  glUseProgram(P->p); set_rows(P->vp, vp, 4); glBindBuffer(GL_ARRAY_BUFFER, 0); attribs(3);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 36, fxv); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 36, fxv+3); glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 36, fxv+5);
+  glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
+  glDrawArrays(GL_TRIANGLES, 0, nfx); glDepthMask(GL_TRUE); glDisable(GL_BLEND); nfx = 0;
+}
+static void text(float x, float y, float size, const float *col, const char *s) {
+  float cw = size*.6f;
+  for (; *s; s++, x += cw) {
+    int c = (unsigned char)*s - 32; if (c <= 0 || c > 94) continue;
+    float u = (c%16)*16/256.0f, v = (c/16)*21/128.0f, u2 = u + 13/256.0f, v2 = v + 20/128.0f;
+    float w = size*13/16, h = size*20/16;
+    float p[4][3] = {{x,y,0},{x+w,y,0},{x+w,y+h,0},{x,y+h,0}}; const float uv[4][2] = {{u,v},{u2,v},{u2,v2},{u,v2}};
+    fx_quad(p, uv, col);
+  }
+}
+
+int main(void) {
+  scePowerSetArmClockFrequency(444); scePowerSetBusClockFrequency(222);
+  scePowerSetGpuClockFrequency(222); scePowerSetGpuXbarClockFrequency(166);
+  vglInitExtended(0, SCR_W, SCR_H, 16*1024*1024, SCE_GXM_MULTISAMPLE_NONE);
+  vglWaitVblankStart(GL_TRUE);
+  sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+
+  static const char *la[6] = {"aP","aN","aC","aUV","aUV2","aM"}, *fa[3] = {"aP","aUV","aC"}, *qa[1] = {"aP"};
+  lit = program(LIT_V, LIT_F, la, 6); fx = program(FX_V, FX_F, fa, 3); txt = program(FX_V, TXT_F, fa, 3); lens = program(QUAD_V, LENS_F, qa, 1);
+  glUseProgram(lit.p); glUniform1i(glGetUniformLocation(lit.p, "tex"), 0); glUniform1i(glGetUniformLocation(lit.p, "lm"), 1);
+
+  GLuint tFloor = texture("t_floor.rgba",512,512,1), tWall = texture("t_wall.rgba",512,512,1), tCeil = texture("t_ceil.rgba",512,512,1),
+         tWood = texture("t_wood.rgba",512,512,1), tGrain = texture("t_grain.rgba",256,256,1), tFont = texture("font.rgba",256,128,0);
+  GLuint lmFloor[2] = { texture("lm_floor_day.rgba",384,384,0), texture("lm_floor_night.rgba",384,384,0) };
+  GLuint lmWall[2] = { texture("lm_wall_day.rgba",1024,1024,0), texture("lm_wall_night.rgba",1024,1024,0) };
+  probe[0] = load("probe_day.bin", NULL); probe[1] = load("probe_night.bin", NULL);
+  Mesh wallM = mesh("wall",0), floorM = mesh("floor",0), ceilM = mesh("ceil",0), detailM = mesh("detail",1), columnM = mesh("column",1),
+       propsWood = mesh("props_wood",1), propsOther = mesh("props_other",1), glow[2] = { mesh("glow_day",1), mesh("glow_night",1) },
+       gunBody = mesh("gun_body",0), gunSlide = mesh("gun_slide",0), gunMag = mesh("gun_mag",0),
+       handR = mesh("hand_r",0), armR = mesh("arm_r",0), handL = mesh("hand_l",0), armL = mesh("arm_l",0);
+
+  /* the scene is drawn into this picture first, then bent by the lens shader */
+  GLuint rtTex, rtFb, rtDepth;
+  glGenTextures(1, &rtTex); glBindTexture(GL_TEXTURE_2D, rtTex); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, RT_W, RT_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glGenFramebuffers(1, &rtFb); glBindFramebuffer(GL_FRAMEBUFFER, rtFb); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rtTex, 0);
+  glGenRenderbuffers(1, &rtDepth); glBindRenderbuffer(GL_RENDERBUFFER, rtDepth); glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, RT_W, RT_H);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rtDepth);
+
+  game_reset();
+  SceUInt64 last = sceKernelGetProcessTimeWide(); unsigned before = 0; int lensOn = 1; float fps = 30;
+  for (;;) {
+    SceCtrlData c; sceCtrlPeekBufferPositive(0, &c, 1);
+    unsigned hit = c.buttons & ~before; before = c.buttons;
+#define AXIS(v) (fabsf(((v) - 128)/127.0f) < .15f ? 0 : ((v) - 128)/127.0f)
+    Pad pad = { AXIS(c.lx), AXIS(c.ly), AXIS(c.rx), AXIS(c.ry), !!(c.buttons & SCE_CTRL_RTRIGGER), !!(c.buttons & SCE_CTRL_LTRIGGER), !!(c.buttons & SCE_CTRL_CIRCLE) };
+    if (hit & SCE_CTRL_LEFT) G.night = !G.night;
+    if (hit & SCE_CTRL_UP) G.chest = !G.chest;
+    if (hit & SCE_CTRL_SELECT) lensOn = !lensOn;
+    SceUInt64 now = sceKernelGetProcessTimeWide(); float dt = (now - last)/1000000.0f; last = now;
+    fps += (1/(dt > .001f ? dt : .001f) - fps)*.05f;
+    game_step(&pad, dt > .05f ? .05f : dt);
+
+    int n = G.night; const float *fog = n ? FOG_NIGHT : FOG_DAY, *amb = n ? AMB_NIGHT : AMB_DAY;
+    float aspect = 960.0f/544.0f, gfov = 2*atanf(tanf(.73f)/aspect); gfov = gfov < .95f ? .95f : gfov > 1.25f ? 1.25f : gfov;
+    Mat VP = mmul(mpersp(G.fov, aspect, .05f, 70), G.view), gunVP = mmul(mpersp(gfov, aspect, .008f, 5), G.view);
+    float fwd[3] = { -sinf(G.cy)*cosf(G.cp), sinf(G.cp), -cosf(G.cy)*cosf(G.cp) };
+    drawn = 0;
+
+    glBindFramebuffer(GL_FRAMEBUFFER, lensOn ? rtFb : 0); glViewport(0, 0, lensOn ? RT_W : SCR_W, lensOn ? RT_H : SCR_H);
+    glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glDepthMask(GL_TRUE);
+    glClearColor(fog[0], fog[1], fog[2], 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glUseProgram(lit.p); attribs(6); set_rows(lit.vp, &VP, 4);
+    v3(lit.eye, G.eye[0], G.eye[1], G.eye[2]); v3(lit.fogCol, fog[0], fog[1], fog[2]);
+    v3(lit.torchPos, G.eye[0] + fwd[0]*.25f, G.eye[1] + fwd[1]*.25f, G.eye[2] + fwd[2]*.25f); v3(lit.torchDir, fwd[0], fwd[1], fwd[2]);
+    v3(lit.flashPos, G.flashPos[0], G.flashPos[1], G.flashPos[2]);
+    float torch = G.night && G.chest ? .62f : 0;
+    v3(lit.amb, amb[0], amb[1], amb[2]); v3(lit.dirCol, 0, 0, 0); v3(lit.ldir, 0, 1, 0);
+    v4(lit.opt, 1, torch, G.flash*2.4f, 0);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, lmWall[n]); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tWall); draw(&wallM, NULL, &VP, 0);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, lmFloor[n]); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tFloor); draw(&floorM, NULL, &VP, 0);
+    glBindTexture(GL_TEXTURE_2D, tCeil); draw(&ceilM, NULL, &VP, 0);
+    glBindTexture(GL_TEXTURE_2D, tGrain); draw(&detailM, NULL, &VP, 0); draw(&glow[n], NULL, &VP, 0);
+    v4(lit.opt, 0, torch, G.flash*2.4f, 0);
+    draw(&columnM, NULL, &VP, 1); draw(&propsOther, NULL, &VP, 1);
+    glBindTexture(GL_TEXTURE_2D, tWood); draw(&propsWood, NULL, &VP, 1);
+
+    /* light shafts */
+    float shaft[4] = { n ? .3f : 1, n ? .42f : .93f, n ? .8f : .76f, n ? .05f : .085f };
+    for (unsigned i = 0; i < sizeof SKY/sizeof *SKY; i++) { float a[3] = { SKY[i][0], 3.58f, SKY[i][1] }, b[3] = { SKY[i][0]+.9f, 0, SKY[i][1]+.7f }; ribbon(a, b, 1.15f, 1.35f, shaft); }
+    shaft[3] *= .55f;
+    for (unsigned i = 0; i < sizeof WINDOWS/sizeof *WINDOWS; i++) { const float *w = WINDOWS[i]; float a[3] = { w[0]+w[2]*.05f, 2.65f, w[1]+w[3]*.05f }, b[3] = { w[0]+w[2]*2.6f, .3f, w[1]+w[3]*2.6f }; ribbon(a, b, .8f, 1.25f, shaft); }
+    flush(&fx, &VP, 1);
+
+    /* gun and hands on top */
+    glClear(GL_DEPTH_BUFFER_BIT); glUseProgram(lit.p); attribs(6); set_rows(lit.vp, &gunVP, 4);
+    light_from_probe(G.x, G.z, n ? .065f : .1f, n ? .13f : .22f);
+    v4(lit.opt, 0, 0, G.flash*1.3f, 0); glBindTexture(GL_TEXTURE_2D, tGrain);
+    draw(&gunBody, &G.gun, NULL, 0); draw(&gunSlide, &G.slide, NULL, 0); draw(&gunMag, &G.mag, NULL, 0);
+    draw(&handR, &G.handR, NULL, 0); draw(&armR, &G.armR, NULL, 0); draw(&handL, &G.handL, NULL, 0); draw(&armL, &G.armL, NULL, 0);
+    if (G.flash > .12f) {
+      float right[3] = { G.cam.m[0], G.cam.m[1], G.cam.m[2] }, up[3] = { G.cam.m[4], G.cam.m[5], G.cam.m[6] }, a = G.flash*1.3f > 1 ? 1 : G.flash*1.3f;
+      float outer[4] = { 1, .6f, .2f, a*.85f }, inner[4] = { 1, .95f, .75f, a };
+      sprite(G.flashPos, .075f, outer, right, up); sprite(G.flashPos, .033f, inner, right, up); flush(&fx, &gunVP, 1);
+    }
+
+    /* lens */
+    glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, SCR_W, SCR_H); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND);
+    if (lensOn) {
+      static const float tri[6] = { -1,-1, 3,-1, -1,3 };
+      glUseProgram(lens.p); glBindBuffer(GL_ARRAY_BUFFER, 0); attribs(1); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, tri);
+      glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, rtTex);
+      v4(lens.p0, fmodf(G.time, 100), aspect, 0, 0); v4(lens.p1, G.blur[0], G.blur[1], 1.0f/RT_W, 1.0f/RT_H);
+      glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+
+    /* camera overlay, in screen pixels */
+    Mat ortho = {{ 2.0f/SCR_W,0,0,0, 0,-2.0f/SCR_H,0,0, 0,0,1,0, -1,1,0,1 }};
+    float white[4] = {1,1,1,.85f}, red[4] = {1,.23f,.2f,1}, dim[4] = {1,1,1,.6f}; char s[96];
+    if (fmodf(G.time, 1.2f) < .8f) { float at[3] = {30, 34, 0}, r[3] = {1,0,0}, u[3] = {0,1,0}; float solid[4] = {1,.2f,.15f,1}; sprite(at, 11, solid, r, u); flush(&fx, &ortho, 0); }
+    text(46, 24, 18, red, "REC"); snprintf(s, sizeof s, "%02d:%02d", (int)G.time/60, (int)G.time%60); text(90, 24, 18, white, s);
+    SceDateTime d; sceRtcGetCurrentClockLocalTime(&d);
+    snprintf(s, sizeof s, "%04d-%02d-%02d %02d:%02d:%02d", d.year, d.month, d.day, d.hour, d.minute, d.second); text(SCR_W-230, 22, 16, white, s);
+    text(SCR_W-250, 44, 16, white, "CHEST CAM 4  X60392817");
+    snprintf(s, sizeof s, "R4 CARBINE  %d / %d", G.ammo, G.res); text(22, SCR_H-52, 18, white, s);
+    snprintf(s, sizeof s, "TEST BUILD 1   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-28, 14, dim, s);
+    text(SCR_W-420, SCR_H-28, 14, dim, "LEFT: DAY/NIGHT  UP: LIGHT  SELECT: LENS");
+    glBindTexture(GL_TEXTURE_2D, tFont); flush(&txt, &ortho, 0);
+    vglSwapBuffers(GL_FALSE);
+  }
+  return 0;
+}

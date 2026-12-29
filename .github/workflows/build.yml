@@ -1,0 +1,41 @@
+name: Build VPK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  vpk:
+    runs-on: ubuntu-latest
+    env:
+      VITASDK: /usr/local/vitasdk
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -o pipefail
+          {
+            set -ex
+            git clone --depth 1 https://github.com/vitasdk/vdpm "$HOME/vdpm"
+            sudo env VITASDK="$VITASDK" bash -c 'cd '"$HOME/vdpm"' && ./bootstrap-vitasdk.sh'
+            sudo chown -R "$USER" "$VITASDK"
+            export PATH="$VITASDK/bin:$HOME/vdpm:$PATH"
+            for p in taihen SceShaccCgExt vitaShaRK libmathneon vitaGL; do yes | vdpm install $p || echo "PACKAGE FAILED $p"; done
+            cmake -S . -B build
+            cmake --build build
+          } 2>&1 | tee build.log
+      - name: Post the VPK on the Releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view vita >/dev/null 2>&1 || gh release create vita --title "Chest Cam for PS Vita" --notes "Download ChestCam.vpk below."
+          gh release upload vita build/ChestCam.vpk --clobber
+      - name: Save the build log
+        if: always()
+        run: |
+          git config user.name "build"; git config user.email "build@users.noreply.github.com"
+          cp build.log /tmp/build.log
+          git checkout --orphan ci-log && git rm -rfq --cached . && tail -n 300 /tmp/build.log > log.txt
+          echo "run ${{ github.run_number }} status ${{ job.status }} commit ${{ github.sha }}" > status.txt
+          git add -f log.txt status.txt && git commit -qm "build log" && git push -qf origin ci-log
