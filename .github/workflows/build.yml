@@ -30,7 +30,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view vita >/dev/null 2>&1 || gh release create vita --title "Chest Cam for PS Vita" --notes "Download ChestCam.vpk below."
-          gh release upload vita build/ChestCam.vpk --clobber
+          cp build/chestcam ChestCam-symbols.elf
+          gh release upload vita build/ChestCam.vpk ChestCam-symbols.elf --clobber
       - name: Save the build log
         if: always()
         run: |

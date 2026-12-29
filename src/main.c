@@ -5,6 +5,8 @@
 #include <psp2/power.h>
 #include <psp2/rtc.h>
 #include <psp2/io/stat.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/kernel/threadmgr.h>
 #include <vitaGL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,7 +28,10 @@ static void logf_(const char *a, const char *b) {
   FILE *f = fopen("ux0:data/chestcam/log.txt", "a"); if (!f) return;
   fprintf(f, "%s %s\n", a, b); fclose(f);
 }
+static int exists(const char *path) { SceIoStat st; return sceIoGetstat(path, &st) >= 0; }
+static void step(const char *what) { logf_("step:", what); }
 static void *load(const char *name, int *size) {
+  step(name);
   char path[128]; snprintf(path, sizeof path, "app0:data/%s", name);
   FILE *f = fopen(path, "rb"); if (!f) { logf_("missing", name); sceKernelExitProcess(0); }
   fseek(f, 0, SEEK_END); int n = ftell(f); fseek(f, 0, SEEK_SET);
@@ -223,12 +228,23 @@ static void text(float x, float y, float size, const float *col, const char *s) 
 int main(void) {
   scePowerSetArmClockFrequency(444); scePowerSetBusClockFrequency(222);
   scePowerSetGpuClockFrequency(222); scePowerSetGpuXbarClockFrequency(166);
+  sceIoRemove("ux0:data/chestcam/log.txt");
+  logf_("Chest Cam", "test build 2");
+  int shacc = exists("ur0:data/libshacccg.suprx") || exists("ur0:data/external/libshacccg.suprx");
+  logf_("libshacccg.suprx:", shacc ? "found" : "MISSING");
+  if (!shacc) { logf_("stopping:", "install libshacccg.suprx in ur0:data/ first"); sceKernelDelayThread(500000); sceKernelExitProcess(0); }
+  step("starting graphics");
   vglInitExtended(0, SCR_W, SCR_H, 16*1024*1024, SCE_GXM_MULTISAMPLE_NONE);
+  step("graphics started");
   vglWaitVblankStart(GL_TRUE);
   sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
 
   static const char *la[6] = {"aP","aN","aC","aUV","aUV2","aM"}, *fa[3] = {"aP","aUV","aC"}, *qa[1] = {"aP"};
-  lit = program(LIT_V, LIT_F, la, 6); fx = program(FX_V, FX_F, fa, 3); txt = program(FX_V, TXT_F, fa, 3); lens = program(QUAD_V, LENS_F, qa, 1);
+  step("shader: lit"); lit = program(LIT_V, LIT_F, la, 6);
+  step("shader: sprites"); fx = program(FX_V, FX_F, fa, 3);
+  step("shader: text"); txt = program(FX_V, TXT_F, fa, 3);
+  step("shader: lens"); lens = program(QUAD_V, LENS_F, qa, 1);
+  step("shaders done");
   glUseProgram(lit.p); glUniform1i(glGetUniformLocation(lit.p, "tex"), 0); glUniform1i(glGetUniformLocation(lit.p, "lm"), 1);
 
   GLuint tFloor = texture("t_floor.rgba",512,512,1), tWall = texture("t_wall.rgba",512,512,1), tCeil = texture("t_ceil.rgba",512,512,1),
@@ -241,6 +257,7 @@ int main(void) {
        gunBody = mesh("gun_body",0), gunSlide = mesh("gun_slide",0), gunMag = mesh("gun_mag",0),
        handR = mesh("hand_r",0), armR = mesh("arm_r",0), handL = mesh("hand_l",0), armL = mesh("arm_l",0);
 
+  step("all files loaded");
   /* the scene is drawn into this picture first, then bent by the lens shader */
   GLuint rtTex, rtFb, rtDepth;
   glGenTextures(1, &rtTex); glBindTexture(GL_TEXTURE_2D, rtTex); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, RT_W, RT_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -250,6 +267,9 @@ int main(void) {
   glGenRenderbuffers(1, &rtDepth); glBindRenderbuffer(GL_RENDERBUFFER, rtDepth); glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, RT_W, RT_H);
   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rtDepth);
 
+  step("ready to draw");
+  int frame = 0;
+#define TRACE(x) do { if (frame < 2) step(x); } while (0)
   game_reset();
   SceUInt64 last = sceKernelGetProcessTimeWide(); unsigned before = 0; int lensOn = 1; float fps = 30;
   for (;;) {
@@ -288,6 +308,7 @@ int main(void) {
     draw(&columnM, NULL, &VP, 1); draw(&propsOther, NULL, &VP, 1);
     glBindTexture(GL_TEXTURE_2D, tWood); draw(&propsWood, NULL, &VP, 1);
 
+    TRACE("drew warehouse");
     /* light shafts */
     float shaft[4] = { n ? .3f : 1, n ? .42f : .93f, n ? .8f : .76f, n ? .05f : .085f };
     for (unsigned i = 0; i < sizeof SKY/sizeof *SKY; i++) { float a[3] = { SKY[i][0], 3.58f, SKY[i][1] }, b[3] = { SKY[i][0]+.9f, 0, SKY[i][1]+.7f }; ribbon(a, b, 1.15f, 1.35f, shaft); }
@@ -295,6 +316,7 @@ int main(void) {
     for (unsigned i = 0; i < sizeof WINDOWS/sizeof *WINDOWS; i++) { const float *w = WINDOWS[i]; float a[3] = { w[0]+w[2]*.05f, 2.65f, w[1]+w[3]*.05f }, b[3] = { w[0]+w[2]*2.6f, .3f, w[1]+w[3]*2.6f }; ribbon(a, b, .8f, 1.25f, shaft); }
     flush(&fx, &VP, 1);
 
+    TRACE("drew light");
     /* gun and hands on top */
     glClear(GL_DEPTH_BUFFER_BIT); glUseProgram(lit.p); attribs(6); set_rows(lit.vp, &gunVP, 4);
     light_from_probe(G.x, G.z, n ? .065f : .1f, n ? .13f : .22f);
@@ -307,6 +329,7 @@ int main(void) {
       sprite(G.flashPos, .075f, outer, right, up); sprite(G.flashPos, .033f, inner, right, up); flush(&fx, &gunVP, 1);
     }
 
+    TRACE("drew gun");
     /* lens */
     glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, SCR_W, SCR_H); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND);
     if (lensOn) {
@@ -317,6 +340,7 @@ int main(void) {
       glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
+    TRACE("drew lens");
     /* camera overlay, in screen pixels */
     Mat ortho = {{ 2.0f/SCR_W,0,0,0, 0,-2.0f/SCR_H,0,0, 0,0,1,0, -1,1,0,1 }};
     float white[4] = {1,1,1,.85f}, red[4] = {1,.23f,.2f,1}, dim[4] = {1,1,1,.6f}; char s[96];
@@ -326,10 +350,13 @@ int main(void) {
     snprintf(s, sizeof s, "%04d-%02d-%02d %02d:%02d:%02d", d.year, d.month, d.day, d.hour, d.minute, d.second); text(SCR_W-230, 22, 16, white, s);
     text(SCR_W-250, 44, 16, white, "CHEST CAM 4  X60392817");
     snprintf(s, sizeof s, "R4 CARBINE  %d / %d", G.ammo, G.res); text(22, SCR_H-52, 18, white, s);
-    snprintf(s, sizeof s, "TEST BUILD 1   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-28, 14, dim, s);
+    snprintf(s, sizeof s, "TEST BUILD 2   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-28, 14, dim, s);
     text(SCR_W-420, SCR_H-28, 14, dim, "LEFT: DAY/NIGHT  UP: LIGHT  SELECT: LENS");
     glBindTexture(GL_TEXTURE_2D, tFont); flush(&txt, &ortho, 0);
+    TRACE("drew overlay");
     vglSwapBuffers(GL_FALSE);
+    TRACE("frame shown");
+    if (frame < 2) frame++;
   }
   return 0;
 }
