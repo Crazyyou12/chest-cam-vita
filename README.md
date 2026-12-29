@@ -1,6 +1,6 @@
 # Chest Cam for PS Vita
 
-The browser game Chest Cam, rebuilt as a Vita homebrew app. **Test build 5**: a safe room where you pick what to play,
+The browser game Chest Cam, rebuilt as a Vita homebrew app. **Test build 6**: a safe room where you pick what to play,
 zombie rounds, a zombie DMZ on a much bigger map, the carbine with reloads, and sound. The other guns are not in it yet.
 
 ## DMZ

@@ -48,6 +48,7 @@ static GLuint texture(const char *name, int w, int h, int repeat) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   if (repeat) glGenerateMipmap(GL_TEXTURE_2D);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, repeat ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+  if (w == 1024 && h == 512) { glGenerateMipmap(GL_TEXTURE_2D); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST); }   /* the font */
   return t;
 }
 
@@ -229,13 +230,18 @@ static void flush(const Prog *P, const Mat *vp, int additive) {
   glDrawArrays(GL_TRIANGLES, 0, nfx); glDepthMask(GL_TRUE); glDisable(GL_BLEND); nfx = 0;
 }
 static void text(float x, float y, float size, const float *col, const char *s) {
-  float cw = size*.6f;
+  if (size < 16) size = 16;   /* anything smaller is hard to read on the Vita's screen */
+  float cw = size*.6f, w = floorf(size*13/16 + .5f), h = floorf(size*20/16 + .5f), shadow[4] = { 0, 0, 0, col[3]*.85f };
+  y = floorf(y + .5f);
   for (; *s; s++, x += cw) {
     int c = (unsigned char)*s - 32; if (c <= 0 || c > 94) continue;
-    float u = (c%16)*16/256.0f, v = (c/16)*21/128.0f, u2 = u + 13/256.0f, v2 = v + 20/128.0f;
-    float w = size*13/16, h = size*20/16;
-    float p[4][3] = {{x,y,0},{x+w,y,0},{x+w,y+h,0},{x,y+h,0}}; const float uv[4][2] = {{u,v},{u2,v},{u2,v2},{u,v2}};
-    fx_quad(p, uv, col);
+    float u = (c%16)*64/1024.0f, v = (c/16)*84/512.0f, u2 = u + 52/1024.0f, v2 = v + 80/512.0f;
+    const float uv[4][2] = {{u,v},{u2,v},{u2,v2},{u,v2}};
+    for (int pass = 0; pass < 2; pass++) {   /* a dark copy underneath keeps it readable on bright walls */
+      float px = floorf(x + .5f) + (pass ? 0 : 2), py = y + (pass ? 0 : 2);
+      float p[4][3] = {{px,py,0},{px+w,py,0},{px+w,py+h,0},{px,py+h,0}};
+      fx_quad(p, uv, pass ? col : shadow);
+    }
   }
 }
 
@@ -347,7 +353,7 @@ int main(void) {
   scePowerSetArmClockFrequency(444); scePowerSetBusClockFrequency(222);
   scePowerSetGpuClockFrequency(222); scePowerSetGpuXbarClockFrequency(166);
   sceIoRemove("ux0:data/chestcam/log.txt");
-  logf_("Chest Cam", "test build 5");
+  logf_("Chest Cam", "test build 6");
   int shacc = exists("ur0:data/libshacccg.suprx") || exists("ur0:data/external/libshacccg.suprx");
   logf_("libshacccg.suprx:", shacc ? "found" : "MISSING");
   if (!shacc) { logf_("stopping:", "install libshacccg.suprx in ur0:data/ first"); sceKernelDelayThread(500000); sceKernelExitProcess(0); }
@@ -367,7 +373,7 @@ int main(void) {
   glUseProgram(lit.p); glUniform1i(glGetUniformLocation(lit.p, "tex"), 0); glUniform1i(glGetUniformLocation(lit.p, "lm"), 1);
 
   GLuint tFloor = texture("t_floor.rgba",512,512,1), tWall = texture("t_wall.rgba",512,512,1), tCeil = texture("t_ceil.rgba",512,512,1),
-         tWood = texture("t_wood.rgba",512,512,1), tGrain = texture("t_grain.rgba",256,256,1), tFont = texture("font.rgba",256,128,0);
+         tWood = texture("t_wood.rgba",512,512,1), tGrain = texture("t_grain.rgba",256,256,1), tFont = texture("font.rgba",1024,512,0);
   struct { GLuint lmFloor[2], lmWall[2]; Mesh wall, floor, ceil, detail, column, wood, other, glow[2]; } maps[2];
   for (int i = 0; i < 2; i++) {
     const char *pre = i ? "b_" : ""; char name[48]; int width = LEVELS[i].n*3, lm = i ? 512 : 384;
@@ -520,7 +526,7 @@ int main(void) {
     snprintf(s, sizeof s, "%04d-%02d-%02d %02d:%02d:%02d", d.year, d.month, d.day, d.hour, d.minute, d.second); text(SCR_W-230, 22, 16, white, s);
     text(SCR_W-250, 44, 16, white, "CHEST CAM 4  X60392817");
     float amber[4] = {1,.78f,.3f,1}, green[4] = {.5f,1,.45f,1}, back[4] = {0,0,0,.75f};
-    snprintf(s, sizeof s, "TEST BUILD 5   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
+    snprintf(s, sizeof s, "TEST BUILD 6   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
     if (title) {
       panel(480, 250, 420, 150, back); flush(&fx, &ortho, 0);
       centred(480, 170, 64, white, "CHEST CAM"); centred(480, 246, 24, green, "ZOMBIES  -  DMZ"); centred(480, 330, 24, amber, "PRESS X TO START");

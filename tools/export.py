@@ -115,8 +115,8 @@ const all=new Int16Array(chunks.reduce((t,c)=>t+c.length,0)),offs=[];let o2=0;fo
 F['sounds.pcm']=b64(all);info.snd=snd;info.offs=offs;
 mesh('gun_body',w.body);mesh('gun_slide',w.slide);mesh('gun_mag',w.mag);
 mesh('hand_r',HAND_R.hand);mesh('arm_r',HAND_R.arm);const L=HANDS[w.style];
-F['font.rgba']=(()=>{const c=document.createElement('canvas');c.width=256;c.height=128;const x=c.getContext('2d');x.font='bold 16px monospace';x.textBaseline='top';x.fillStyle='#fff';
-  for(let i=0;i<95;i++)x.fillText(String.fromCharCode(32+i),(i%16)*16+2,(i/16|0)*21+2);return b64(x.getImageData(0,0,256,128).data)})();
+F['font.rgba']=(()=>{const c=document.createElement('canvas');c.width=1024;c.height=512;const x=c.getContext('2d');x.font='bold 64px monospace';x.textBaseline='top';x.fillStyle='#fff';
+  for(let i=0;i<95;i++)x.fillText(String.fromCharCode(32+i),(i%16)*64+8,(i/16|0)*84+8);return b64(x.getImageData(0,0,1024,512).data)})();
 info.gun={hip:w.hip,sight:w.sight,ads:w.ads,muzzle:w.muzzle,lhand:w.lhand,well:w.well,wr:HAND_R.w,wl:L.w,under:g.att.under,sight_type:g.att.sight,rate:g.d.rate,mag:g.cap,res:g.res,kick:g.d.kick};
 return{F,info}}"""
 def run(html):
