@@ -3,7 +3,7 @@
 #define GAME_H
 #include "sounds.h"
 typedef struct { float m[16]; } Mat;                 /* column major, like the browser game */
-typedef struct { float mx, my, lx, ly; int fire, aim, slide, reload, use, swap, light; } Pad;
+typedef struct { float mx, my, lx, ly; int fire, aim, slide, reload, use, swap, light, knife, nade; } Pad;
 enum { SC_HUB, SC_PLAY, SC_DYING, SC_OVER, SC_OUT };   /* SC_OUT: extracted from DMZ */
 enum { MODE_ROUNDS, MODE_DMZ };
 enum { Z_WALKER, Z_RUNNER, Z_BRUTE };
@@ -22,7 +22,15 @@ enum { PART_HIPS, PART_TORSO, PART_HEAD, PART_UPPER_L, PART_FORE_L, PART_UPPER_R
 #define MAXP 160
 #define MAXD 60
 #define MAXK 16
-#define STATIONS 5   /* rounds, hardcore, day or night, DMZ, gun bench */
+#define STATIONS 6   /* rounds, hardcore, day or night, DMZ, gun bench, subway */
+#define SUBWAY 3     /* the level number of the subway station */
+#define DOORS 3
+#define BUYS 16
+#define MAXN_ 6      /* grenades in the air at once */
+enum { BUY_GUN, BUY_NADE, BUY_PERK, BUY_DOOR };
+enum { PERK_RELOAD, PERK_HEALTH, PERK_SPEED, PERKS };
+typedef struct { int kind, arg, price; float x, z, face; } Buy;   /* face: which way its front points */
+typedef struct { int used; float p[3], v[3], fuse, spin; } Nade;
 #define MAXC 18
 #define EXFIL_TIME 30.0f
 typedef struct { int used, type, model, limp, struck, alert; float x, z, yaw, hp, speed, r, h, hr, dead, walk, move, flinch, atk, headTilt, groan, gone, seed, fall, wander, head[3]; } Zombie;
@@ -43,8 +51,18 @@ typedef struct {
   int mode, level, loot, stash, banked, ncrates, crate;   /* crate: the one in reach, or -1. banked: the stash needs saving */
   Crate crates[MAXC]; float search, exfil, exitX, exitZ;
   Zombie zed[MAXZ]; Part parts[MAXP]; int nparts; Decal decals[MAXD]; int ndecals, decalAt; Pickup pk[MAXK];
+  int points, maxhp, perks, nades, door[DOORS], nbuys, buy;   /* buy: the thing in reach, or -1 */
+  Buy buys[BUYS]; Nade nade[MAXN_]; float knifeT, throwT; Mat knife, knifeArm;
+  int ownGun, ownAtt[6][4];                    /* what the gun shop has unlocked: bit masks */
 } Game;
 extern Game G;
+extern const int DOOR_CELL[DOORS][2][2];         /* the two squares each shutter fills */
+int gun_price(int gun);                          /* in stash money */
+int att_price(int slot, int choice);
+int owns_gun(int gun);
+int owns_att(int gun, int slot, int choice);
+int shop_buy(int gun, int slot, int choice);     /* slot -1 buys the gun itself; returns 0 if too poor */
+void buy_label(int i, char *out, int n);
 extern const float STATION_AT[STATIONS][2];
 
 /* supplied by the platform */
@@ -61,6 +79,7 @@ void game_rearm(void);                               /* after changing guns: tak
 int gun_cap(int id);
 void game_hub(void);                                 /* the safe room where you choose */
 void game_zombies(void);                             /* start a run of rounds */
+void game_subway(void);                              /* rounds in the subway, with shutters to open */
 void game_dmz(void);                                 /* go in, loot, get out */
 void game_step(const Pad *pad, float dt);
 void zombie_pose(const Zombie *a, Mat out[PARTS]);

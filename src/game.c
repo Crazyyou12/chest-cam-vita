@@ -13,7 +13,7 @@
 #define HEIGHT 3.6f
 #define PI 3.14159265f
 Game G;
-const float STATION_AT[STATIONS][2] = { {8, 6.5f}, {22, 11.5f}, {22, 16.5f}, {19, 6.5f}, {5.6f, 13.5f} };   /* zombies, hardcore, day or night, DMZ, gun bench */
+const float STATION_AT[STATIONS][2] = { {8, 6.5f}, {22, 11.5f}, {22, 16.5f}, {19, 6.5f}, {5.6f, 13.5f}, {13.5f, 9} };   /* zombies, hardcore, day or night, DMZ, gun bench */
 
 static float clampf(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
 static float lerpf(float a, float b, float t) { return a + (b - a)*t; }
@@ -34,7 +34,7 @@ void mxp(const Mat *m, const float *p, float *o) { for (int r = 0; r < 3; r++) o
 
 /* ---------------- the body and the gun ---------------- */
 static float pendX, pendY, ax, ay, strafe, jolt, gz, gzv, gr, grv, msx, msvx, msy, msvy, msz, msvz, side, slideT, slideCd, slideK, slideDX, slideDZ, aimV, cvy, cvp, tired, cool, offX[6], offV[6];
-static int wasAim, wasSlide, wasReload, wasSwap, wasLight, held;
+static int wasKnife, wasNade, wasUse, wasAim, wasSlide, wasReload, wasSwap, wasLight, held;
 static float fired;                        /* how far this frame's shot can be heard */
 enum { ACT_NONE, ACT_MAG, ACT_CYL, ACT_SHELL, ACT_PUMP, ACT_SWAP };
 static struct { int type, empty, stage, stop, eject; float t, dur; } act;
@@ -52,7 +52,13 @@ static void knock(float z, float roll, float head) {
 }
 
 /* ---------------- the warehouse ---------------- */
-static int wall(int i, int j) { return i < 0 || j < 0 || i >= LV->n || j >= LV->n || LV->map[j][i] == '#'; }
+const int DOOR_CELL[DOORS][2][2] = { { {4, 12}, {5, 12} }, { {10, 15}, {10, 16} }, { {14, 12}, {15, 12} } };
+static int shut(int i, int j) {
+  if (G.level != SUBWAY) return 0;
+  for (int d = 0; d < DOORS; d++) for (int k = 0; k < 2; k++) if (!G.door[d] && DOOR_CELL[d][k][0] == i && DOOR_CELL[d][k][1] == j) return 1;
+  return 0;
+}
+static int wall(int i, int j) { return i < 0 || j < 0 || i >= LV->n || j >= LV->n || LV->map[j][i] == '#' || shut(i, j); }
 static int solid(float x, float z) { return wall((int)floorf(x/C), (int)floorf(z/C)); }
 static float sgn(float v) { return v > 0 ? 1.0f : v < 0 ? -1.0f : 0.0f; }
 int sees(float x0, float z0, float x1, float z1) {
@@ -64,23 +70,46 @@ int sees(float x0, float z0, float x1, float z1) {
 static void move(float *ox, float *oz, float dx, float dz, float r) {
   if (!solid(*ox + dx + sgn(dx)*r, *oz - r*.7f) && !solid(*ox + dx + sgn(dx)*r, *oz + r*.7f)) *ox += dx;
   if (!solid(*ox - r*.7f, *oz + dz + sgn(dz)*r) && !solid(*ox + r*.7f, *oz + dz + sgn(dz)*r)) *oz += dz;
+  for (int i = 0; i < G.nbuys; i++) {
+    const Buy *b = &G.buys[i]; if (b->kind != BUY_PERK && b->kind != BUY_NADE) continue;
+    float ex = *ox - b->x, ez = *oz - b->z, d = hypotf(ex, ez), m = .42f + r;
+    if (d < m && d > .001f) { float x = b->x + ex/d*m, z = b->z + ez/d*m; if (!solid(x, z)) { *ox = x; *oz = z; } }
+  }
   for (int i = 0; i < LV->nprops; i++) {
     const float (*PROPS)[3] = LV->props; float ex = *ox - PROPS[i][0], ez = *oz - PROPS[i][1], d = hypotf(ex, ez), m = PROPS[i][2] + r;
     if (d < m && d > .001f) { float x = PROPS[i][0] + ex/d*m, z = PROPS[i][1] + ez/d*m; if (!solid(x, z)) { *ox = x; *oz = z; } }
   }
 }
 
+static const int GUN_PRICE[6] = { 0, 1500, 2500, 4000, 0, 2000 };
+static const int ATT_PRICE[4][4] = { {0, 0, 500, 1000}, {0, 750, 600, 0}, {0, 500, 250, 400}, {0, 800, 0, 0} };
+int gun_price(int gun) { return GUN_PRICE[gun]; }
+int att_price(int slot, int choice) { return ATT_PRICE[slot][choice]; }
+int owns_gun(int gun) { return G.ownGun >> gun & 1; }
+int owns_att(int gun, int slot, int choice) { return G.ownAtt[gun][slot] >> choice & 1; }
+int shop_buy(int gun, int slot, int choice) {
+  int price = slot < 0 ? GUN_PRICE[gun] : ATT_PRICE[slot][choice];
+  if (G.stash < price) return 0;
+  G.stash -= price; G.banked = 1;
+  if (slot < 0) G.ownGun |= 1 << gun; else G.ownAtt[gun][slot] |= 1 << choice;
+  return 1;
+}
 int gun_cap(int id) { return G.load.att[id][ATT_MAG] ? GUN[id].ext : GUN[id].mag; }
 static void arm(Weapon *w, int id) { w->id = id; w->ammo = gun_cap(id); w->res = GUN[id].res; w->light = G.load.att[id][ATT_UNDER] == 2; }
 void game_rearm(void) { arm(&G.w[0], G.load.prim); arm(&G.w[1], G.load.side); memset(&act, 0, sizeof act); }
 void game_defaults(void) {
-  static const int start[6][4] = { {1,0,1,0}, {2,1,3,0}, {0,0,0,0}, {3,0,0,0}, {0,0,2,0}, {0,0,0,0} };   /* sight, muzzle, under barrel, magazine */
-  memcpy(G.load.att, start, sizeof start); G.load.prim = GUN_CARBINE; G.load.side = GUN_PISTOL;
+  memset(G.load.att, 0, sizeof G.load.att); G.load.att[GUN_CARBINE][ATT_SIGHT] = 1; G.load.att[GUN_CARBINE][ATT_UNDER] = 1; G.load.att[GUN_PISTOL][ATT_UNDER] = 2;
+  G.load.prim = GUN_CARBINE; G.load.side = GUN_PISTOL;
+  G.ownGun = 1 << GUN_CARBINE | 1 << GUN_PISTOL;
+  for (int g = 0; g < 6; g++) { G.ownAtt[g][ATT_SIGHT] = 3; G.ownAtt[g][ATT_MUZZLE] = G.ownAtt[g][ATT_UNDER] = G.ownAtt[g][ATT_MAG] = 1; }
+  G.ownAtt[GUN_CARBINE][ATT_UNDER] |= 2; G.ownAtt[GUN_PISTOL][ATT_UNDER] |= 4;
   G.night = 1; G.chest = 1; G.sens = 1; G.shakeAmt = 1;
 }
 static void reset(int level) {
   int night = G.night, hard = G.hard, chest = G.chest, stash = G.stash, banked = G.banked; float sens = G.sens, amt = G.shakeAmt; Loadout load = G.load;
+  int ownGun = G.ownGun, ownAtt[6][4]; memcpy(ownAtt, G.ownAtt, sizeof ownAtt);
   memset(&G, 0, sizeof G);
+  G.ownGun = ownGun; memcpy(G.ownAtt, ownAtt, sizeof ownAtt); G.maxhp = 100; G.points = 500; G.nades = 2; G.buy = -1;
   G.night = night; G.hard = hard; G.chest = chest; G.stash = stash; G.banked = banked; G.sens = sens; G.shakeAmt = amt; G.load = load;
   G.level = level; G.station = G.crate = -1; smokeT = 0;
   pendX = pendY = ax = ay = strafe = jolt = gz = gzv = gr = grv = msx = msvx = msy = msvy = msz = msvz = slideT = slideCd = slideK = aimV = cvy = cvp = tired = cool = 0;
@@ -94,8 +123,31 @@ static void start_round(void) {
   char s[32]; snprintf(s, sizeof s, "ROUND %d", G.round); say(s, 3); SFX(BELL, .7f, 1, NULL, 0);
   if (G.round > 1) for (int i = 0; i < 2; i++) { int least = (int)ceilf(GUN[G.w[i].id].res*.6f); if (G.w[i].res < least) G.w[i].res = least; }
 }
+static void place(int kind, int arg, int price, int i, int j, int di, int dj) {   /* against the wall of square i,j that lies towards di,dj */
+  if (G.nbuys >= BUYS) return;
+  Buy *b = &G.buys[G.nbuys++]; b->kind = kind; b->arg = arg; b->price = price;
+  b->x = (i + .5f)*C + di*1.22f; b->z = (j + .5f)*C + dj*1.22f; b->face = atan2f((float)-di, (float)-dj);
+}
 void game_hub(void) { reset(2); G.x = 13.5f; G.z = 21.5f; G.yaw = G.cy = 0; G.scene = SC_HUB; say("WALK UP TO A LIGHT AND PRESS X", 4); }
-void game_zombies(void) { reset(0); G.scene = SC_PLAY; start_round(); }
+void game_zombies(void) {
+  reset(0); G.scene = SC_PLAY;
+  place(BUY_GUN, GUN_SMG, 1000, 1, 2, -1, 0); place(BUY_GUN, GUN_SHOTGUN, 1500, 14, 1, 1, 0);
+  place(BUY_GUN, GUN_MARKSMAN, 2500, 1, 14, -1, 0); place(BUY_GUN, GUN_REVOLVER, 1200, 14, 14, 0, 1);
+  place(BUY_NADE, 0, 250, 8, 1, 0, -1); place(BUY_PERK, PERK_HEALTH, 2000, 7, 1, -1, 0);
+  place(BUY_PERK, PERK_RELOAD, 1500, 1, 12, -1, 0); place(BUY_PERK, PERK_SPEED, 1500, 14, 8, 1, 0);
+  start_round();
+}
+void game_subway(void) {
+  reset(SUBWAY); G.scene = SC_PLAY; G.x = 7.5f; G.z = 52.5f; G.yaw = G.cy = 0;
+  /* ticket hall */
+  place(BUY_GUN, GUN_SMG, 1000, 1, 14, -1, 0); place(BUY_NADE, 0, 250, 8, 18, 0, 1);
+  place(BUY_DOOR, 0, 750, 4, 13, 0, -1); place(BUY_DOOR, 1, 1000, 9, 15, 1, 0);
+  /* platform */
+  place(BUY_GUN, GUN_SHOTGUN, 1500, 1, 7, -1, 0); place(BUY_PERK, PERK_HEALTH, 2000, 18, 5, 1, 0); place(BUY_DOOR, 2, 1500, 14, 11, 0, 1); place(BUY_DOOR, 2, 1500, 15, 13, 0, -1);
+  /* service rooms */
+  place(BUY_GUN, GUN_MARKSMAN, 2500, 18, 14, 1, 0); place(BUY_PERK, PERK_RELOAD, 1500, 13, 18, 0, 1); place(BUY_PERK, PERK_SPEED, 1500, 18, 18, 0, 1);
+  start_round();
+}
 
 static void aim_angles(float *dy, float *dp) {
   float lagY = G.yaw - G.cy, lagP = G.pitch - G.cp, u = clampf(G.aimK, 0, 1), k = 1 - u*.5f;
@@ -158,7 +210,7 @@ static void hurt_zombie(Zombie *a, const Hit *h, const float *dir, float dmg) {
   a->dead = .001f; G.kills++;
   float up[3] = {0,1,0}; decal(a->x + frand(-.25f,.25f), .008f, a->z + frand(-.25f,.25f), up, frand(.2f,.34f), 1);
   SFX(STEP, .9f, .55f, at, .5f); SFX(GURGLE, .7f, 1, at, 0);
-  G.score += (a->type == Z_BRUTE ? 200 : 60) + (h->head ? 40 : 0);
+  { int won = (a->type == Z_BRUTE ? 200 : 60) + (h->head ? 40 : 0); G.score += won; G.points += won; }
   if (G.mode == MODE_DMZ) G.loot += a->type == Z_BRUTE ? 150 : 25;
   WPN->res += (int)ceilf(gun_cap(WPN->id)*.12f); if (WPN->res > DEF->res) WPN->res = DEF->res;
   int low = WPN->res < gun_cap(WPN->id); float r = frand(0, 1), pa = low ? .22f : .1f, ph = G.hp < 70 ? .09f : .03f;
@@ -190,6 +242,7 @@ static void eject(int kind, const float *local, float vx, float vy, float vz) { 
 #define AT(k) (was < (k) && act.t >= (k))
 static void update_act(float dt) {
   if (!act.type) return;
+  if (act.type != ACT_SWAP && act.type != ACT_PUMP && (G.perks >> PERK_RELOAD & 1)) dt *= 1.6f;
   float was = act.t; const GunDef *D = DEF;
   if (act.type == ACT_MAG) {
     act.t += dt/act.dur;
@@ -250,6 +303,7 @@ static void try_fire(void) {
   const GunDef *D = DEF; int id = WPN->id;
   if (cool > 0 || (!D->automatic && held)) return;
   held = 1;
+  if (WPN->ammo <= 0 && WPN->res <= 0 && G.knifeT <= 0 && G.throwT <= 0) { G.knifeT = .001f; SFX(CLOTH, .5f, 1.3f, NULL, 0); return; }
   if (WPN->ammo <= 0) { cool = .28f; SFX(DRY, .4f, 1, NULL, 0); start_reload(); return; }
   WPN->ammo--; cool = D->rate; G.shots++;
   int quiet = ATT(ATT_MUZZLE) == 1, comp = ATT(ATT_MUZZLE) == 2;
@@ -271,7 +325,7 @@ static void try_fire(void) {
       float at[2] = { h.p[0], h.p[2] }; if (i < 3) SFX(HIT, .5f, 2.1f, at, 0);
     }
   }
-  if (struck) { G.hits++; G.score += 10; }
+  if (struck) { G.hits++; G.score += 10; G.points += 10; }
   float k = D->kick*(comp ? .68f : 1)*(ATT(ATT_UNDER) == 1 ? .72f : 1)*(G.aimK > .6f ? .75f : 1);
   fired = quiet ? 7 : 28; G.flash = quiet ? .35f : 1; G.flashSize = quiet ? .25f : id == GUN_SHOTGUN ? 1.45f : 1;
   gzv += fminf(k, 1.8f)*.8f; grv += fminf(k, 1.7f)*3.6f*(1 - G.aimK*.55f);
@@ -280,6 +334,98 @@ static void try_fire(void) {
   else if (id != GUN_REVOLVER) eject(LOOSE_CASE, D->eject, frand(1.2f, 2), frand(.8f, 1.6f), frand(-.1f, .5f));
 }
 
+/* ---------------- the knife and grenades ---------------- */
+static void hurt_player(float dmg);
+static void stab(void) {
+  float fx = -sinf(G.cy), fz = -cosf(G.cy); Zombie *best = NULL; float near = 2.1f;
+  for (int i = 0; i < MAXZ; i++) {
+    Zombie *a = &G.zed[i]; if (!a->used || a->dead) continue;
+    float dx = a->x - G.x, dz = a->z - G.z, d = hypotf(dx, dz);
+    if (d < near && d > .01f && (dx*fx + dz*fz)/d > .55f && sees(G.x, G.z, a->x, a->z)) { best = a; near = d; }
+  }
+  shake(frand(-.2f,.2f), -.3f, .9f);
+  if (!best) { SFX(CLOTH, .6f, 1.6f, NULL, 0); return; }
+  Hit h; memset(&h, 0, sizeof h); h.p[0] = best->x; h.p[1] = 1.25f; h.p[2] = best->z;
+  float dir[3] = { fx, 0, fz };
+  SFX(HIT, .9f, .8f, NULL, 0); G.score += 10; G.points += 10;
+  hurt_zombie(best, &h, dir, 170 + (G.mode == MODE_ROUNDS ? G.round*10 : 0));
+  if (best->dead) { G.points += 70; G.score += 70; }
+}
+static void throw_nade(void) {
+  for (int i = 0; i < MAXN_; i++) {
+    Nade *n = &G.nade[i]; if (n->used) continue;
+    float dir[3] = { -sinf(G.cy)*cosf(G.cp), sinf(G.cp), -cosf(G.cy)*cosf(G.cp) };
+    n->used = 1; n->fuse = 2; n->spin = 0; G.nades--;
+    n->p[0] = G.x; n->p[1] = 1.35f; n->p[2] = G.z;
+    n->v[0] = dir[0]*11; n->v[1] = dir[1]*11 + 3; n->v[2] = dir[2]*11;
+    SFX(CLOTH, .7f, 1.4f, NULL, 0); return;
+  }
+}
+static void explode(const float *p) {
+  float at[2] = { p[0], p[2] }, up[3] = { 0, 1, 0 };
+  SFX(SHOT_SHOTGUN, 1, .5f, at, 0); SFX(SHOT_MARKSMAN, 1, .4f, at, .03f);
+  puff(p, up, 1, .62f, .2f, 1, 26, 4.5f, .45f, .35f, 1); puff(p, up, 1, .9f, .6f, 1, 10, 2, .7f, .18f, 1);
+  puff(p, up, .16f, .15f, .14f, .6f, 16, 1.6f, .8f, 1.8f, 0); decal(p[0], .008f, p[2], up, .7f, 0);
+  for (int i = 0; i < MAXZ; i++) {
+    Zombie *a = &G.zed[i]; if (!a->used || a->dead) continue;
+    float dx = a->x - p[0], dz = a->z - p[2], d = hypotf(dx, dz); if (d > 5 || !sees(p[0], p[2], a->x, a->z)) continue;
+    Hit h; memset(&h, 0, sizeof h); h.p[0] = a->x; h.p[1] = 1; h.p[2] = a->z;
+    float l = d > .01f ? d : 1, dir[3] = { dx/l, .4f, dz/l };
+    a->flinch = 1; hurt_zombie(a, &h, dir, 650*(1 - d/6));
+  }
+  float d = hypotf(G.x - p[0], G.z - p[2]);
+  shake(frand(-1,1)*fmaxf(0, 2 - d*.15f), fmaxf(0, 2 - d*.15f), frand(-1,1));
+  if (G.scene == SC_PLAY && d < 3.2f && sees(p[0], p[2], G.x, G.z)) hurt_player(60*(1 - d/3.6f));
+}
+static void nades(float dt) {
+  for (int i = 0; i < MAXN_; i++) {
+    Nade *n = &G.nade[i]; if (!n->used) continue;
+    n->fuse -= dt; n->v[1] -= 9.8f*dt;
+    for (int k = 0; k < 3; k += 2) {   /* bounce off walls */
+      float to = n->p[k] + n->v[k]*dt;
+      if (solid(k == 0 ? to : n->p[0], k == 2 ? to : n->p[2])) n->v[k] *= -.45f; else n->p[k] = to;
+    }
+    n->p[1] += n->v[1]*dt;
+    if (n->p[1] < .06f) { n->p[1] = .06f; if (n->v[1] < -1.5f) SFX(MAGFLOOR, .5f, 1.2f, NULL, 0); n->v[1] *= -.35f; n->v[0] *= .7f; n->v[2] *= .7f; }
+    if (n->p[1] > HEIGHT - .1f) { n->p[1] = HEIGHT - .1f; n->v[1] = 0; }
+    n->spin += hypotf(n->v[0], n->v[2])*dt*4;
+    if (n->fuse <= 0) { n->used = 0; explode(n->p); }
+  }
+}
+
+/* ---------------- wall buys, perk machines and shutters ---------------- */
+static const char *PERK_NAME[PERKS] = { "QUICK HANDS", "TOUGH SKIN", "FAST FEET" };
+void buy_label(int i, char *out, int n) {
+  const Buy *b = &G.buys[i];
+  if (b->kind == BUY_GUN) {
+    int have = G.w[0].id == b->arg || G.w[1].id == b->arg;
+    snprintf(out, n, "%s%s  %d", GUN[b->arg].name, have ? " AMMO" : "", have ? b->price/2 : b->price);
+  } else if (b->kind == BUY_NADE) snprintf(out, n, "2 GRENADES  %d", b->price);
+  else if (b->kind == BUY_PERK) { if (G.perks >> b->arg & 1) snprintf(out, n, "%s  OWNED", PERK_NAME[b->arg]); else snprintf(out, n, "%s  %d", PERK_NAME[b->arg], b->price); }
+  else snprintf(out, n, "OPEN SHUTTER  %d", b->price);
+}
+static void try_buy(int i) {
+  const Buy *b = &G.buys[i]; int price = b->price, slot = -1;
+  if (b->kind == BUY_GUN) { for (int k = 0; k < 2; k++) if (G.w[k].id == b->arg) { slot = k; price /= 2; } if (slot >= 0 && G.w[slot].res >= GUN[b->arg].res) { say("AMMO IS FULL", 1.2f); return; } }
+  if (b->kind == BUY_NADE && G.nades >= 4) { say("GRENADES ARE FULL", 1.2f); return; }
+  if (b->kind == BUY_PERK && (G.perks >> b->arg & 1)) return;
+  if (G.points < price) { say("NOT ENOUGH POINTS", 1.2f); SFX(DRY, .5f, .8f, NULL, 0); return; }
+  G.points -= price; SFX(SEAT, .8f, 1.2f, NULL, 0); SFX(BELL, .35f, 1.7f, NULL, 0);
+  if (b->kind == BUY_GUN) {
+    if (slot >= 0) G.w[slot].res = GUN[b->arg].res;
+    else { memset(&act, 0, sizeof act); arm(&G.w[G.slot], b->arg); say(GUN[b->arg].name, 2); }
+  } else if (b->kind == BUY_NADE) { G.nades += 2; if (G.nades > 4) G.nades = 4; }
+  else if (b->kind == BUY_PERK) { G.perks |= 1 << b->arg; if (b->arg == PERK_HEALTH) { G.maxhp = 200; G.hp = 200; } say(PERK_NAME[b->arg], 2); }
+  else { G.door[b->arg] = 1; fieldT = 0; fieldGoal = -1; say("THE SHUTTER IS OPEN", 2); SFX(PUMPBACK, 1, .45f, NULL, 0); }
+}
+static void buying(const Pad *pad) {
+  G.buy = -1; float near = 2;
+  for (int i = 0; i < G.nbuys; i++) {
+    const Buy *b = &G.buys[i]; if (b->kind == BUY_DOOR && G.door[b->arg]) continue;
+    float d = hypotf(b->x - G.x, b->z - G.z); if (d < near) { near = d; G.buy = i; }
+  }
+  if (G.buy >= 0 && pad->use && !wasUse) try_buy(G.buy);
+}
 static void player(const Pad *pad, float dt) {
   float m = (pad->aim ? (ATT(ATT_SIGHT) == 3 ? .3f : .55f) : 1)*G.sens;   /* sticks, with the same squared response as a controller in the browser */
   pendX += pad->lx*fabsf(pad->lx)*3.8f*dt*m; pendY += pad->ly*fabsf(pad->ly)*2.6f*dt*m;
@@ -296,12 +442,13 @@ static void player(const Pad *pad, float dt) {
   if (pad->light && !wasLight) { if (ATT(ATT_UNDER) == 2) WPN->light = !WPN->light; else G.chest = !G.chest; SFX(DRY, .2f, 1, NULL, 0); }
   wasLight = pad->light;
   float k = 1 - expf(-dt*24), dx = pendX*k, dy = pendY*k; pendX -= dx; pendY -= dy;
-  int aiming = pad->aim && (!act.type || act.type == ACT_PUMP);
+  int busy = G.knifeT > 0 || G.throwT > 0;
+  int aiming = pad->aim && !busy && (!act.type || act.type == ACT_PUMP);
   float lx = aiming ? .05f : .11f, ly = aiming ? .036f : .08f, back = expf(-dt*(aiming ? 6.5f : 3.2f));
   G.yaw -= dx*.85f; G.pitch = clampf(G.pitch - dy*.85f, -1.2f, 1.2f); ax = clampf(ax*back - dx*.3f, -lx, lx); ay = clampf(ay*back - dy*.3f, -ly, ly);
   float mx = pad->mx, my = pad->my, l = hypotf(mx, my); if (l > 1) { mx /= l; my /= l; }
   int run = my < -.96f && !aiming && !pad->fire;
-  float sp = aiming ? 1.45f : run ? 4.6f : 2.6f, go = 1 - expf(-dt*9), s = sinf(G.yaw), c = cosf(G.yaw);
+  float sp = (aiming ? 1.45f : run ? 4.6f : 2.6f)*(G.perks >> PERK_SPEED & 1 ? 1.22f : 1), go = 1 - expf(-dt*9), s = sinf(G.yaw), c = cosf(G.yaw);
   G.velX += ((mx*c + my*s)*sp - G.velX)*go; G.velZ += ((my*c - mx*s)*sp - G.velZ)*go; strafe += (mx - strafe)*go; slideCd -= dt;
   if (slideT > 0) { slideT -= dt; float v = lerpf(2.2f, 7, fmaxf(0, slideT/.9f)); G.velX = slideDX*v; G.velZ = slideDZ*v; shake(frand(-1,1)*dt*2.5f, frand(-1,1)*dt*2, frand(-1,1)*dt*2); }
   move(&G.x, &G.z, G.velX*dt, G.velZ*dt, .34f);
@@ -315,7 +462,17 @@ static void player(const Pad *pad, float dt) {
   { float w = ATT(ATT_SIGHT) == 3 ? 11 : WPN->id >= NPRIMARY ? 16 : 13.5f, h = dt/4; for (int i = 0; i < 4; i++) { aimV += (((aiming?1:0) - G.aimK)*w*w - aimV*w*1.55f)*h; G.aimK = clampf(G.aimK + aimV*h, 0, 1.04f); } }
   if (aiming != wasAim) { wasAim = aiming; SFX(CLOTH, aiming ? .22f : .14f, 1, NULL, 0); shake(frand(-.1f,.1f), aiming ? -.09f : .06f, aiming ? .16f : -.1f); }
   G.runK += ((run && !act.type && slideT <= 0 ? 1 : 0) - G.runK)*fminf(1, dt*7);
-  cool -= dt; if (!pad->fire) held = 0; if (pad->fire && G.runK < .5f) try_fire();
+  cool -= dt; if (!pad->fire) held = 0;
+  if (G.knifeT <= 0 && G.throwT <= 0) {
+    if (pad->knife && !wasKnife) { memset(&act, 0, sizeof act); G.knifeT = .001f; SFX(CLOTH, .5f, 1.3f, NULL, 0); }
+    else if (pad->nade && !wasNade) {
+      if (G.nades > 0) { memset(&act, 0, sizeof act); G.throwT = .001f; SFX(RELEASE, .6f, .8f, NULL, 0); }
+      else say("NO GRENADES", 1.2f);
+    } else if (pad->fire && G.runK < .5f) try_fire();
+  }
+  wasKnife = pad->knife; wasNade = pad->nade;
+  if (G.knifeT > 0) { float was = G.knifeT; G.knifeT += dt/.5f; if (was < .3f && G.knifeT >= .3f) stab(); if (G.knifeT >= 1) G.knifeT = 0; }
+  if (G.throwT > 0) { float was = G.throwT; G.throwT += dt/.7f; if (was < .45f && G.throwT >= .45f) throw_nade(); if (G.throwT >= 1) G.throwT = 0; }
   update_act(dt);
 }
 
@@ -382,7 +539,7 @@ static void update_zombie(Zombie *a, float dt) {
 }
 static int far_cell(float min, float max, int hidden, float *x, float *z) {
   int N = LV->n, list[MAXN*MAXN], n = 0;
-  for (int j = 0; j < N; j++) for (int i = 0; i < N; i++) if (!wall(i, j)) { float cx = (i + .5f)*C, cz = (j + .5f)*C, d = hypotf(cx - G.x, cz - G.z); if (d > min && d < max && (!hidden || !sees(cx, cz, G.x, G.z))) list[n++] = j*N + i; }
+  for (int j = 0; j < N; j++) for (int i = 0; i < N; i++) if (!wall(i, j) && (fieldGoal < 0 || field[j*N + i] < 9999)) { float cx = (i + .5f)*C, cz = (j + .5f)*C, d = hypotf(cx - G.x, cz - G.z); if (d > min && d < max && (!hidden || !sees(cx, cz, G.x, G.z))) list[n++] = j*N + i; }
   if (!n) return 0;
   int c = list[irand(n)]; *x = (c % N + .5f)*C; *z = (c / N + .5f)*C; return 1;
 }
@@ -407,13 +564,13 @@ static void zombies_move(float dt) {
   for (int i = 0; i < MAXZ; i++) if (G.zed[i].used) { update_zombie(&G.zed[i], dt); if (G.zed[i].used && !G.zed[i].dead) G.alive++; }
 }
 static void pickups(float dt) {
-  if (!G.hard && G.safeT > 4 && G.hp < 100) G.hp = fminf(100, G.hp + dt*18);
+  if (!G.hard && G.safeT > 4 && G.hp < G.maxhp) G.hp = fminf(G.maxhp, G.hp + dt*18);
   for (int i = 0; i < MAXK; i++) {
     Pickup *p = &G.pk[i]; if (p->life <= 0) continue;
     p->life -= dt;
     if (hypotf(p->x - G.x, p->z - G.z) < 1) {
       if (p->kind == 0) { for (int k = 0; k < 2; k++) { int top = GUN[G.w[k].id].res; G.w[k].res += (int)ceilf(top*.4f); if (G.w[k].res > top) G.w[k].res = top; } say("AMMO", 1.2f); }
-      else { if (G.hp >= 100) continue; G.hp = fminf(100, G.hp + 50); say("MEDKIT", 1.2f); }
+      else { if (G.hp >= G.maxhp) continue; G.hp = fminf(G.maxhp, G.hp + 50); say("MEDKIT", 1.2f); }
       p->life = 0; SFX(SEAT, .4f, 1.5f, NULL, 0); SFX(CLOTH, .6f, 1, NULL, 0);
     }
   }
@@ -425,7 +582,7 @@ static void rounds(float dt) {
   int cap = 5 + G.round*2; if (cap > 12) cap = 12;   /* the Vita draws at most a dozen at once */
   if (G.toSpawn > 0 && spawnT <= 0 && G.alive < cap) {
     float x, z;
-    if (far_cell(11, 999, 1, &x, &z) || far_cell(8, 999, 0, &x, &z)) { spawn(x, z, roll_type()); G.toSpawn--; }
+    if (far_cell(11, 999, 1, &x, &z) || far_cell(8, 999, 0, &x, &z) || far_cell(4, 999, 0, &x, &z)) { spawn(x, z, roll_type()); G.toSpawn--; }
     spawnT = fmaxf(.4f, 1.7f - G.round*.12f);
   }
   if (!G.toSpawn && !G.alive) { if (!gap) { char s[32]; snprintf(s, sizeof s, "ROUND %d CLEARED", G.round); say(s, 3); } gap += dt; if (gap > 6) start_round(); }
@@ -461,6 +618,7 @@ static void open_crate(Crate *c) {
   c->open = 1; int value = 50*(2 + irand(19)), med = frand(0, 1) < .25f; if (frand(0, 1) < .08f) value = 2500;
   G.loot += value; for (int k = 0; k < 2; k++) { int top = GUN[G.w[k].id].res; G.w[k].res += GUN[G.w[k].id].mag; if (G.w[k].res > top) G.w[k].res = top; }
   if (med) G.hp = fminf(100, G.hp + 50);
+  if (G.nades < 4 && frand(0, 1) < .35f) G.nades++;
   char s[64]; snprintf(s, sizeof s, "+$%d  AMMO%s", value, med ? "  MEDKIT" : ""); say(s, 2.5f);
   SFX(SEAT, .7f, 1.4f, NULL, 0); SFX(CLOTH, .6f, 1, NULL, 0);
 }
@@ -627,6 +785,20 @@ static void camera(float dt) {
   float u = clampf(k, 0, 1);
   Mat pose = mRY(dy*u); CHAIN(pose, mRX(dp*u)); CHAIN(pose, mT(pos[0], pos[1], pos[2])); CHAIN(pose, mRY(ry - dy*u)); CHAIN(pose, mRX(rx - dp*u)); CHAIN(pose, mRZ(rz));
 
+  if (G.knifeT > 0 || G.throwT > 0) {
+    float t = G.knifeT > 0 ? G.knifeT : G.throwT; Mat hold;
+    if (G.knifeT > 0) {
+      float in = smooth(t/.18f), cut = smooth((t - .2f)/.25f), out = smooth((t - .65f)/.35f);
+      hold = mT(lerpf(.2f, -.13f, cut) + out*.12f, -.04f - (1 - in)*.2f - out*.22f - cut*.03f, -.42f - sinf(PI*cut)*.14f);
+      CHAIN(hold, mRY(lerpf(-.2f, .75f, cut))); CHAIN(hold, mRZ(lerpf(-.5f, 1.15f, cut))); CHAIN(hold, mRX(lerpf(.1f, -.5f, cut)));
+    } else {
+      float back = smooth(t/.35f), fling = smooth((t - .35f)/.2f), out = smooth((t - .6f)/.4f);
+      hold = mT(.17f - fling*.1f, -.1f - (1 - back)*.16f + back*.07f - out*.3f, -.36f + back*.08f - fling*.24f);
+      CHAIN(hold, mRX(back*.7f - fling*1.5f)); CHAIN(hold, mRZ(-.2f));
+    }
+    G.knife = mmul(G.cam, hold);
+    float w[3]; mxp(&hold, GUN_WR, w); G.knifeArm = mmul(G.cam, mT(w[0], w[1], w[2]));
+  }
   G.gun = mmul(G.cam, pose); G.mag = mmul(G.gun, mT(magPos[0], magPos[1], magPos[2])); G.magVis = magVis;
   G.slide = mmul(G.gun, mT(0, 0, slideZ)); G.pump = mmul(G.gun, mT(0, 0, pumpZ)); G.magKind = magKind;
   G.cyl = mmul(G.gun, mT(D->cyl[0] - cylK*.042f, D->cyl[1] - cylK*.016f, D->cyl[2])); CHAIN(G.cyl, mRZ(cylK*1.1f + G.shots*1.047f));
@@ -641,7 +813,7 @@ static void camera(float dt) {
   const float *mz = D->muz[ATT(ATT_MUZZLE)]; float muzzle[3] = { 0, mz[0], mz[1] - .04f }; mxp(&G.gun, muzzle, G.flashPos);
   float aspect = 960.0f/544.0f, base = clampf(2*atanf(tanf(1)/aspect), 1.32f, 1.74f);
   G.fov = lerpf(lerpf(base, base*.87f, G.aimK), .46f, G.scoped);
-  G.torch = ATT(ATT_UNDER) == 2 && WPN->light && act.type != ACT_SWAP ? 1 : G.night && G.chest && ATT(ATT_UNDER) != 2 ? .62f : 0;
+  G.torch = ATT(ATT_UNDER) == 2 && WPN->light && act.type != ACT_SWAP ? 1 : (G.night || G.level == SUBWAY) && G.chest && ATT(ATT_UNDER) != 2 ? .62f : 0;
   G.laserOn = 0;
   if (ATT(ATT_UNDER) == 3 && G.scene != SC_DYING && G.scene != SC_OVER && (!act.type || act.type == ACT_PUMP)) {
     float dy2, dp2; aim_angles(&dy2, &dp2); float yw = G.cy + dy2, pt = G.cp + dp2, dir[3] = { -sinf(yw)*cosf(pt), sinf(pt), -cosf(yw)*cosf(pt) };
@@ -679,7 +851,10 @@ void game_step(const Pad *pad, float dt) {
     G.dieT += dt; G.velX = G.velZ = 0; if (G.scene == SC_DYING && G.dieT > 2.3f) G.scene = SC_OVER;
     if (G.scene == SC_DYING) zombies_move(dt);
   } else {
-    fired = 0; player(pad, dt);
+    fired = 0; player(pad, dt); nades(dt);
+    if (G.scene == SC_PLAY && G.mode == MODE_ROUNDS) buying(pad); else G.buy = -1;
+    wasUse = pad->use;
+    if (G.scene == SC_HUB) G.nades = 4;
     if (G.scene == SC_HUB) for (int i = 0; i < 2; i++) G.w[i].res = GUN[G.w[i].id].res;   /* the range in the safe room never runs dry */
     if (G.scene == SC_PLAY) { if (G.mode == MODE_DMZ) dmz(pad, dt); else rounds(dt); }
     else for (int i = 0; i < STATIONS; i++) if (hypotf(G.x - STATION_AT[i][0], G.z - STATION_AT[i][1]) < 1.9f) G.station = i;

@@ -163,7 +163,29 @@ def hub_page(t):
     sub('[[3,0,0,1],[9,0,0,1],[13,0,0,1],[0,4,1,0],[0,9,1,0],[0,13,1,0],[15,3,-1,0],[15,10,-1,0],[5,15,0,-1],[9,15,0,-1],[13,15,0,-1]]','[[4,0,0,1],[0,2,1,0],[0,6,1,0],[8,2,-1,0],[8,6,-1,0],[4,8,0,-1]]')
     sub('k<260;k++){const c=pick(open)','k<70;k++){const c=pick(open)')
     return t
-big=run(big_page(text));hub=run(hub_page(text));r=run(text)
+SUBWAY=["####################"]+["#..................#"]*3+["#..######..######..#"]+["#..................#"]*3+["#...#...#..#...#...#"]+["#..................#"]*3+[
+ "####..########..####","#.........#........#","#.........#..##....#","#..#..#............#","#...........##.....#","#.........#......#.#","#.........#........#","####################"]
+def subway_page(t):
+    """An underground station: two halves of a train on the platform, pillars, few lamps and no daylight."""
+    n=20;m=SUBWAY
+    def sub(a,b):
+        nonlocal t
+        assert t.count(a)==1,(a,t.count(a)); t=t.replace(a,b)
+    a=t.index('const MAP=[');b=t.index('const N=16,');t=t[:a]+'const MAP='+json.dumps(m)+';\n'+t[b:]
+    sub('const N=16,','const N=20,')
+    a=t.index('for(const c of open){\n  const sides');b=t.index('const LAMPS=[',a)
+    P=[dict(x=x,z=z,kind=k,barrel=k=='barrel',hw=.34 if k=='barrel' else .47,h=h,rot=r) for x,z,k,h,r in(
+      (3.7,3.7,'crate',.92,.1),(56.3,23.0,'barrel',1.05,0),(30,3.7,'sacks',.62,0),(16.5,28.5,'crate',.92,.4),(43.5,28.5,'crate',1.65,0),
+      (25.5,40,'barrel',1.05,0),(3.7,56,'sacks',.62,0),(45,45,'crate',.92,.2),(56.2,40,'barrel',1.05,0),(34,55.8,'crate',.92,0))]
+    t=t[:a]+'props.push(...'+json.dumps(P).replace('false','!1').replace('true','!0')+');\n'+t[b:]
+    a=t.index('const LAMPS=[');b=t.index('const SKY=',a);t=t[:a]+'const LAMPS=[[2,2],[9,2],[17,2],[5,6],[14,6],[2,10],[10,10],[17,10],[5,15],[14,14],[17,17]].map(([i,j])=>({x:(i+.5)*C,z:(j+.5)*C}));\n'+t[b:]
+    sub('const SKY=[[3,2],[11,10],[2,8]]','const SKY=[[1,1]]')
+    sub('[[3,0,0,1],[9,0,0,1],[13,0,0,1],[0,4,1,0],[0,9,1,0],[0,13,1,0],[15,3,-1,0],[15,10,-1,0],[5,15,0,-1],[9,15,0,-1],[13,15,0,-1]]','[[9,0,0,1]]')
+    sub('k<260;k++){const c=pick(open)','k<200;k++){const c=pick(open)')
+    return t
+big=run(big_page(text));hub=run(hub_page(text));tube=run(subway_page(text));r=run(text)
+for n,d in tube['F'].items():
+    if '_day' not in n: r['F']['u_'+n]=d      # it is always dark underground
 for n,d in hub['F'].items(): r['F']['s_'+n]=d
 for n,d in big['F'].items(): r['F']['b_'+n]=d
 for n,d in r['F'].items():
@@ -192,12 +214,12 @@ sh.append(f'#define SND_TOTAL {len(I["offs"])}')
 sh.append('static const int SND_OFF[][2]={'+','.join('{%d,%d}'%tuple(q) for q in I['offs'])+'};')
 open(out+'/../src/sounds.h','w').write('\n'.join(sh)+'\n')
 h.append('typedef struct { int n; const char *const *map; const float (*props)[3]; const float *prop_h; int nprops; const float (*sky)[2]; int nsky; const float (*windows)[4]; int nwindows; } Level;')
-for i,L in enumerate((I,big['info'],hub['info'])):
+for i,L in enumerate((I,big['info'],hub['info'],tube['info'])):
     h.append(f'static const char *const MAP{i}[]={{'+','.join(f'"{q}"' for q in L['map'])+'};')
     h.append(f'static const float PROPS{i}[][3]={{'+','.join(f(q) for q in L['props'])+'};')
     h.append(f'static const float PROP_H{i}[]={{'+','.join(f(float(v)) for v in L['prop_h'])+'};')
     h.append(f'static const float SKY{i}[][2]={{'+','.join(f([q['x'],q['z']]) for q in L['sky'])+'};')
     h.append(f'static const float WINDOWS{i}[][4]={{'+','.join(f([q['x'],q['z'],float(q['a']),float(q['b'])]) for q in L['windows'])+'};')
-h.append('static const Level LEVELS[3]={'+','.join('{%d,MAP%d,PROPS%d,PROP_H%d,%d,SKY%d,%d,WINDOWS%d,%d}'%(len(L['map']),i,i,i,len(L['props']),i,len(L['sky']),i,len(L['windows'])) for i,L in enumerate((I,big['info'],hub['info'])))+'};')
+h.append('static const Level LEVELS[4]={'+','.join('{%d,MAP%d,PROPS%d,PROP_H%d,%d,SKY%d,%d,WINDOWS%d,%d}'%(len(L['map']),i,i,i,len(L['props']),i,len(L['sky']),i,len(L['windows'])) for i,L in enumerate((I,big['info'],hub['info'],tube['info'])))+'};')
 open(out+'/../src/level.h','w').write('\n'.join(h)+'\n')
 print(len(I["guns"]),"guns")

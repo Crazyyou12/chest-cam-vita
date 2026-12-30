@@ -17,7 +17,7 @@
 #include "level.h"
 #include "audio.h"
 
-int _newlib_heap_size_user = 64*1024*1024;   /* the rest is left for graphics memory */
+int _newlib_heap_size_user = 48*1024*1024;   /* the rest is left for graphics memory */
 
 #define SCR_W 960
 #define SCR_H 544
@@ -180,11 +180,11 @@ static void pointers(int first) {
   for (int i = 0; i < 6; i++) glVertexAttribPointer(i, size[i], GL_FLOAT, GL_FALSE, STR*4, (const void*)(size_t)((first*STR + off[i])*4));
 }
 static void attribs(int n) { for (int i = 0; i < 6; i++) if (i < n) glEnableVertexAttribArray(i); else glDisableVertexAttribArray(i); }
-static float *probe[3][2];   /* [map][day or night] */
+static float *probe[4][2];   /* [map][day or night] */
 static void light_from_probe(float x, float z, float lift_amb, float lift_dir) {
   int g = G.level == 1 ? 128 : 64; float size = LEVELS[G.level].n*3.0f;
   int i = (int)(x/size*g), j = (int)(z/size*g); i = i < 0 ? 0 : i >= g ? g-1 : i; j = j < 0 ? 0 : j >= g ? g-1 : j;
-  const float *p = probe[G.level][G.night] + (j*g + i)*9;
+  const float *p = probe[G.level][G.night || G.level == SUBWAY] + (j*g + i)*9;
   v3(lit.amb, p[0]*(lift_amb ? 1.15f : 1) + lift_amb, p[1]*(lift_amb ? 1.15f : 1) + lift_amb, p[2]*(lift_amb ? 1.15f : 1) + lift_amb);
   v3(lit.dirCol, p[3] + lift_dir, p[4] + lift_dir, p[5] + lift_dir);
   v3(lit.ldir, p[6], p[7], p[8]);
@@ -302,7 +302,7 @@ static void draw_bits(const Mat *vp) {
   for (int i = 0; i < G.nparts; i++) if (G.parts[i].add) { const Part *q = &G.parts[i]; sprite(q->p, q->s, q->c, right, up); }
   flush(&fx, vp, 1);
 }
-static const float STATION_COL[STATIONS][3] = { { .35f, 1, .3f }, { 1, .45f, .12f }, { .3f, .55f, 1 }, { 1, .85f, .2f }, { .4f, .95f, 1 } };
+static const float STATION_COL[STATIONS][3] = { { .35f, 1, .3f }, { 1, .45f, .12f }, { .3f, .55f, 1 }, { 1, .85f, .2f }, { .4f, .95f, 1 }, { 1, .35f, .75f } };
 static void draw_stations(const Mat *vp) {
   for (int i = 0; i < STATIONS; i++) {
     float x = STATION_AT[i][0], z = STATION_AT[i][1], near = G.station == i ? 1.6f : 1;
@@ -388,9 +388,127 @@ static void draw_still(int g, const Mat *at) {
   if (g != GUN_SHOTGUN && g != GUN_REVOLVER) draw(gun_mag(g), &mag, NULL, 0);
 }
 
+/* ---------------- things built here: shutters, machines, the knife, grenades, the trains ---------------- */
+typedef struct { float *v; int n, max; } Shape;
+static void shape_vertex(Shape *s, const float *p, const float *n, const float *c, float u, float v, float spec, float glow) {
+  if (s->n >= s->max) { s->max = s->max ? s->max*2 : 600; s->v = realloc(s->v, s->max*STR*4); if (!s->v) { logf_("out of memory", "shape"); sceKernelExitProcess(0); } }
+  float *o = s->v + s->n++*STR;
+  memcpy(o, p, 12); memcpy(o+3, n, 12); memcpy(o+6, c, 12); o[9] = u; o[10] = v; o[11] = o[12] = 0; o[13] = spec; o[14] = glow;
+}
+static void box3(Shape *s, float x, float y, float z, float hx, float hy, float hz, float r, float g, float b, float spec, float glow) {
+  float c[3] = { r, g, b }, h[3] = { hx, hy, hz }, at[3] = { x, y, z };
+  for (int axis = 0; axis < 3; axis++) for (int side = -1; side <= 1; side += 2) {
+    int a = (axis + 1) % 3, d = (axis + 2) % 3; float n[3] = {0,0,0}, p[4][3]; n[axis] = side;
+    for (int k = 0; k < 4; k++) { p[k][axis] = at[axis] + side*h[axis]; p[k][a] = at[a] + (k == 1 || k == 2 ? h[a] : -h[a]); p[k][d] = at[d] + (k >= 2 ? h[d] : -h[d]); }
+    static const int order[6] = {0,1,2,0,2,3};
+    for (int i = 0; i < 6; i++) { int k = order[i]; shape_vertex(s, p[k], n, c, p[k][a], p[k][d], spec, glow); }
+  }
+}
+static void ball(Shape *s, float x, float y, float z, float rad, float r, float g, float b) {
+  float c[3] = { r, g, b };
+  for (int j = 0; j < 6; j++) for (int i = 0; i < 8; i++) {
+    static const int q[6][2] = {{0,0},{1,0},{1,1},{0,0},{1,1},{0,1}};
+    for (int k = 0; k < 6; k++) {
+      float lat = (j + q[k][1])/6.0f*3.14159f - 1.5708f, lon = (i + q[k][0])/8.0f*6.28319f;
+      float n[3] = { cosf(lat)*cosf(lon), sinf(lat), cosf(lat)*sinf(lon) }, p[3] = { x + n[0]*rad, y + n[1]*rad, z + n[2]*rad };
+      shape_vertex(s, p, n, c, p[0]*4, p[1]*4, .35f, 0);
+    }
+  }
+}
+static Mesh finish(Shape *s) {
+  Mesh M; memset(&M, 0, sizeof M);
+  glGenBuffers(1, &M.vbo); glBindBuffer(GL_ARRAY_BUFFER, M.vbo); glBufferData(GL_ARRAY_BUFFER, s->n*STR*4, s->v, GL_STATIC_DRAW);
+  M.nblock = 1; M.block[0].first = 0; M.block[0].count = s->n;
+  free(s->v); memset(s, 0, sizeof *s); return M;
+}
+static Mesh nadeM, knifeM, shutterM[2], machineM[PERKS], boardM, nadeBoxM;
+#define DECOR 16
+static struct { Mesh m; float x, z; } decor[DECOR]; static int ndecor;
+static void build_extras(void) {
+  Shape s; memset(&s, 0, sizeof s);
+  ball(&s, 0, 0, 0, .05f, .16f, .2f, .1f); box3(&s, 0, .055f, 0, .018f, .016f, .018f, .35f, .34f, .3f, .7f, 0); box3(&s, .022f, .03f, 0, .006f, .04f, .01f, .4f, .39f, .34f, .7f, 0);
+  nadeM = finish(&s);
+  box3(&s, 0, -.075f, .062f, .015f, .058f, .019f, .06f, .055f, .05f, .1f, 0); box3(&s, 0, -.012f, .06f, .022f, .008f, .03f, .2f, .2f, .2f, .8f, 0);
+  box3(&s, 0, .085f, .058f, .0035f, .09f, .02f, .55f, .57f, .6f, 1, 0); box3(&s, 0, .19f, .051f, .003f, .018f, .012f, .62f, .64f, .68f, 1, 0);
+  knifeM = finish(&s);
+  for (int d = 0; d < 2; d++) {   /* a shutter fills its square; the two faces that show are slatted */
+    for (int i = 0; i < 12; i++) { float shade = i & 1 ? .17f : .24f; box3(&s, 0, .15f + i*.3f, 0, 1.495f, .148f, 1.495f - (i & 1)*.03f, shade, shade*1.02f, shade*1.05f, .5f, 0); }
+    for (int i = -3; i <= 3; i++) box3(&s, d ? 0 : i*.42f, 1.05f, d ? i*.42f : 0, d ? 1.5f : .13f, .1f, d ? .13f : 1.5f, .85f, .62f, .05f, 0, .35f);
+    shutterM[d] = finish(&s);
+  }
+  static const float body[PERKS][3] = { { .08f, .32f, .14f }, { .42f, .06f, .05f }, { .06f, .14f, .45f } };
+  for (int i = 0; i < PERKS; i++) {   /* a tall drinks machine with a lit front */
+    box3(&s, 0, 1, 0, .45f, 1, .28f, body[i][0], body[i][1], body[i][2], .4f, 0);
+    box3(&s, 0, 1.5f, .285f, .35f, .26f, .006f, body[i][0]*2.2f, body[i][1]*2.2f, body[i][2]*2.2f, 0, .9f);
+    box3(&s, 0, .85f, .285f, .3f, .26f, .006f, .02f, .02f, .025f, .8f, 0);
+    for (int k = 0; k < 3; k++) box3(&s, -.18f + k*.18f, .85f, .295f, .05f, .2f, .004f, .75f, .75f, .7f, 0, .45f);
+    box3(&s, 0, 2.04f, 0, .47f, .04f, .3f, .5f, .5f, .52f, .7f, 0);
+    machineM[i] = finish(&s);
+  }
+  box3(&s, 0, 1.35f, -.26f, .72f, .3f, .02f, .2f, .13f, .07f, .1f, 0); box3(&s, 0, 1.67f, -.245f, .72f, .015f, .01f, .9f, .9f, .85f, 0, .6f); box3(&s, 0, 1.03f, -.245f, .72f, .015f, .01f, .9f, .9f, .85f, 0, .6f);
+  boardM = finish(&s);
+  box3(&s, 0, .3f, 0, .36f, .3f, .28f, .12f, .15f, .07f, .2f, 0); box3(&s, 0, .42f, .285f, .3f, .03f, .004f, .85f, .7f, .2f, 0, .5f);
+  for (int i = -1; i <= 1; i++) ball(&s, i*.18f, .66f, 0, .06f, .17f, .21f, .1f);
+  nadeBoxM = finish(&s);
+#define DECOR_AT(px, pz) do { if (ndecor < DECOR) { decor[ndecor].m = finish(&s); decor[ndecor].x = px; decor[ndecor].z = pz; ndecor++; } } while (0)
+  for (int car = 0; car < 2; car++) {   /* windows, doors and a stripe turn the two long blocks into train cars */
+    float x0 = (car ? 11 : 3)*3.0f;
+    for (int face = 0; face < 2; face++) {
+      float z = face ? 15.02f : 11.98f;
+      for (int half = 0; half < 2; half++) {
+        float base = x0 + half*9;
+        for (int w = 0; w < 4; w++) box3(&s, base + 1.1f + w*2.25f, 2.15f, z, .75f, .42f, .012f, .34f, .4f, .42f, .6f, w == 1 && half == car ? .7f : .15f);
+        box3(&s, base + 4.5f, 1.2f, z, .55f, 1.2f, .016f, .07f, .08f, .09f, .5f, 0);
+        box3(&s, base + 4.5f, .9f, z + (face ? .008f : -.008f), 4.5f, .09f, .008f, .5f, .05f, .04f, .3f, .1f);
+        box3(&s, base + 4.5f, 2.95f, z, 4.5f, .08f, .03f, .5f, .52f, .55f, .8f, 0);
+        DECOR_AT(base + 4.5f, z + (face ? 1.2f : -1.2f));
+      }
+    }
+  }
+  for (int part = 0; part < 3; part++) {   /* the track behind the trains and the yellow line at the platform edge */
+    float x0 = 3 + part*18.0f;
+    box3(&s, x0 + 9, .05f, 5.4f, 9, .05f, .04f, .45f, .4f, .36f, .9f, 0); box3(&s, x0 + 9, .05f, 6.9f, 9, .05f, .04f, .45f, .4f, .36f, .9f, 0);
+    for (int i = 0; i < 24; i++) box3(&s, x0 + .4f + i*.75f, .012f, 6.15f, .12f, .012f, 1.05f, .13f, .09f, .06f, .05f, 0);
+    box3(&s, x0 + 9, .006f, 8.6f, 9, .005f, .12f, .8f, .62f, .05f, 0, .25f);
+    DECOR_AT(x0 + 9, 7);
+  }
+  for (int i = 0; i < 4; i++) {   /* tiled bands round the pillars */
+    static const int col[4] = { 4, 8, 11, 15 }; float x = (col[i] + .5f)*3, z = 8.5f*3;
+    box3(&s, x, 1.35f, z, 1.515f, .16f, 1.515f, .1f, .34f, .3f, .7f, .08f); box3(&s, x, 1.58f, z, 1.515f, .03f, 1.515f, .7f, .7f, .66f, .5f, .08f);
+    DECOR_AT(x, z - 2);
+  }
+}
+static void draw_at(const Mesh *m, float x, float z, float face, float lift) {
+  Mat at = mmul(mT(x, 0, z), mRY(face)); light_from_probe(x + sinf(face)*.4f, z + cosf(face)*.4f, lift, lift); draw(m, &at, NULL, 0);
+}
+/* everything you can buy, the shutters and the trains */
+static void draw_fixtures(void) {
+  for (int i = 0; i < G.nbuys; i++) {
+    const Buy *b = &G.buys[i]; if (hypotf(b->x - G.x, b->z - G.z) > 30) continue;
+    if (b->kind == BUY_PERK) draw_at(&machineM[b->arg], b->x, b->z, b->face, .09f);
+    else if (b->kind == BUY_NADE) draw_at(&nadeBoxM, b->x, b->z, b->face, .09f);
+    else if (b->kind == BUY_GUN) {
+      draw_at(&boardM, b->x, b->z, b->face, .12f);
+      Mat at = mmul(mmul(mT(b->x, 1.35f, b->z), mRY(b->face)), mmul(mT(0, 0, -.19f), mRY(1.5708f))); draw_still(b->arg, &at);
+    }
+  }
+  if (G.level != SUBWAY) return;
+  for (int d = 0; d < DOORS; d++) if (!G.door[d]) for (int k = 0; k < 2; k++) {
+    float x = (DOOR_CELL[d][k][0] + .5f)*3, z = (DOOR_CELL[d][k][1] + .5f)*3;
+    int upright = DOOR_CELL[d][0][0] == DOOR_CELL[d][1][0];   /* its squares run north to south */
+    light_from_probe(upright ? x - 2 : x, upright ? z : z + 2, .08f, .08f);
+    Mat at = mT(x, 0, z); draw(&shutterM[upright], &at, NULL, 0);
+  }
+  for (int i = 0; i < ndecor; i++) {
+    if (hypotf(decor[i].x - G.x, decor[i].z - G.z) > 36) continue;
+    light_from_probe(decor[i].x, decor[i].z, .05f, .05f); draw(&decor[i].m, NULL, NULL, 0);
+  }
+}
+
 /* ---------------- menus ---------------- */
 enum { M_NONE, M_TITLE, M_PAUSE, M_SETTINGS, M_CONTROLS, M_BENCH };
 static int menu = M_TITLE, row = 0, lensOn = 1, volume = 80;
+static Loadout kept;   /* the last owned choice of everything, restored when the shop closes */
 static const char *SLOT_NAME[4] = { "SIGHT", "MUZZLE", "UNDER BARREL", "MAGAZINE" };
 static const char *ATT_NAME[4][4] = { { "IRON", "RED DOT", "HOLO", "3X SCOPE" }, { "NONE", "SUPPRESSOR", "COMPENSATOR", "" }, { "NONE", "FOREGRIP", "FLASHLIGHT", "LASER" }, { "STANDARD", "EXTENDED", "", "" } };
 static const int ATT_COUNT[4] = { 4, 3, 4, 2 };
@@ -406,6 +524,11 @@ static void load_save(void) {
     if (prim >= 0 && prim < NPRIMARY) G.load.prim = prim;
     if (side_ >= NPRIMARY && side_ < GUNS) G.load.side = side_;
     for (int g = 0; g < GUNS; g++) for (int k = 0; k < 4; k++) { int v; if (fscanf(f, "%d", &v) == 1 && v >= 0 && v < ATT_COUNT[k] && (GUN[g].allow[k] >> v & 1)) G.load.att[g][k] = v; }
+    int own; if (fscanf(f, "%d", &own) == 1) { G.ownGun |= own; for (int g = 0; g < GUNS; g++) for (int k = 0; k < 4; k++) if (fscanf(f, "%d", &own) == 1) G.ownAtt[g][k] |= own; }
+    /* anything not unlocked goes back to what you started with */
+    if (!owns_gun(G.load.prim)) G.load.prim = GUN_CARBINE;
+    if (!owns_gun(G.load.side)) G.load.side = GUN_PISTOL;
+    for (int g = 0; g < GUNS; g++) for (int k = 0; k < 4; k++) if (!owns_att(g, k, G.load.att[g][k])) G.load.att[g][k] = 0;
   }
   fclose(f);
 }
@@ -414,6 +537,8 @@ static void save(void) {
   FILE *f = fopen("ux0:data/chestcam/save.txt", "w"); if (!f) return;
   fprintf(f, "%d\n%d %d %d %d %d %d %d %d\n", G.stash, G.night, G.hard, (int)(G.sens*100 + .5f), (int)(G.shakeAmt*100 + .5f), lensOn, volume, G.load.prim, G.load.side);
   for (int g = 0; g < GUNS; g++) fprintf(f, "%d %d %d %d\n", G.load.att[g][0], G.load.att[g][1], G.load.att[g][2], G.load.att[g][3]);
+  fprintf(f, "%d\n", G.ownGun);
+  for (int g = 0; g < GUNS; g++) fprintf(f, "%d %d %d %d\n", G.ownAtt[g][0], G.ownAtt[g][1], G.ownAtt[g][2], G.ownAtt[g][3]);
   fclose(f);
 }
 
@@ -426,7 +551,7 @@ static int pause_items(int *id) {
   return n;
 }
 static void click(float rate) { plat_sound(SND_DRY, .35f, rate, NULL, 0); }
-static void restart(void) { if (G.mode == MODE_DMZ) game_dmz(); else game_zombies(); }
+static void restart(void) { if (G.mode == MODE_DMZ) game_dmz(); else if (G.level == SUBWAY) game_subway(); else game_zombies(); }
 static void cycle(int *v, int count, int allow, int dir) { for (int i = 0; i < count; i++) { *v = (*v + dir + count) % count; if (allow >> *v & 1) return; } }
 
 /* one press of the d-pad, a stick push, X or Circle, while a menu is open */
@@ -460,13 +585,26 @@ static void menu_input(int up, int down, int left, int right, int ok, int back, 
     if (ok || back || start) { menu = M_PAUSE; row = 0; click(.8f); }
   } else if (menu == M_BENCH) {
     if (move) { row = (row + move + BENCH_ROWS) % BENCH_ROWS; click(1.4f); }
-    if (back || start || (ok && row == BENCH_ROWS - 1)) { menu = M_NONE; game_rearm(); save(); plat_sound(SND_SEAT, .6f, 1.3f, NULL, 0); return; }
-    if (ok) dir = 1;
-    if (!dir || row == BENCH_ROWS - 1) return;
+    if (back || start || (ok && row == BENCH_ROWS - 1)) { G.load = kept; menu = M_NONE; game_rearm(); save(); plat_sound(SND_SEAT, .6f, 1.3f, NULL, 0); return; }
+    if (row == BENCH_ROWS - 1) return;
     int second = row >= 5, k = row % 5, *gun = second ? &G.load.side : &G.load.prim;
-    if (k == 0) { if (second) *gun = *gun == GUN_PISTOL ? GUN_REVOLVER : GUN_PISTOL; else *gun = (*gun + dir + NPRIMARY) % NPRIMARY; }
-    else cycle(&G.load.att[*gun][k-1], ATT_COUNT[k-1], GUN[*gun].allow[k-1], dir);
-    click(1.2f);
+    int locked = k == 0 ? !owns_gun(*gun) : !owns_att(*gun, k-1, G.load.att[*gun][k-1]);
+    if (ok && locked) {   /* X buys what is being looked at */
+      if (k && !owns_gun(*gun)) click(.6f);
+      else if (shop_buy(*gun, k - 1, k ? G.load.att[*gun][k-1] : 0)) { plat_sound(SND_BELL, .5f, 1.7f, NULL, 0); plat_sound(SND_SEAT, .7f, 1.2f, NULL, 0); }
+      else click(.6f);
+    } else {
+      if (ok) dir = 1;
+      if (!dir) return;
+      if (k == 0) { if (second) *gun = *gun == GUN_PISTOL ? GUN_REVOLVER : GUN_PISTOL; else *gun = (*gun + dir + NPRIMARY) % NPRIMARY; }
+      else cycle(&G.load.att[*gun][k-1], ATT_COUNT[k-1], GUN[*gun].allow[k-1], dir);
+      click(1.2f);
+    }
+    if (owns_gun(*gun)) {   /* remember it if it is yours */
+      if (second) kept.side = *gun; else kept.prim = *gun;
+      for (int q = 0; q < 4; q++) if (owns_att(*gun, q, G.load.att[*gun][q])) kept.att[*gun][q] = G.load.att[*gun][q];
+    }
+    save();
   }
 }
 
@@ -486,7 +624,7 @@ static void draw_menu(int words) {
     else if (row == (i)) { box2d(x, (y) - 6, w, 32, BAR); box2d(x, (y) - 6, 4, 32, GREEN); } } while (0)
   if (menu == M_TITLE) {
     PANEL(220, 150, 520, 230);
-    if (words) { centred(480, 180, 64, WHITE, "CHEST CAM"); centred(480, 266, 24, GREEN, "ZOMBIES  -  DMZ"); centred(480, 332, 24, AMBER, "PRESS X TO START"); }
+    if (words) { centred(480, 180, 64, WHITE, "CHEST CAM"); centred(480, 266, 24, GREEN, "ZOMBIES  -  SUBWAY  -  DMZ"); centred(480, 332, 24, AMBER, "PRESS X TO START"); }
   } else if (menu == M_PAUSE) {
     static const char *name[5] = { "RESUME", "RESTART RUN", "SETTINGS", "CONTROLS", "BACK TO SAFE ROOM" };
     int id[6], n = pause_items(id);
@@ -509,18 +647,19 @@ static void draw_menu(int words) {
     ROW(24, 340, 470, 4, "BACK", (const char*)NULL);
     if (words) text(40, SCR_H - 34, 16, DIM, "LEFT / RIGHT CHANGE   CIRCLE BACK");
   } else if (menu == M_CONTROLS) {
-    static const char *t[][2] = { {"LEFT STICK", "MOVE, FORWARD TO RUN"}, {"RIGHT STICK", "LOOK"}, {"R", "FIRE"}, {"L", "AIM"}, {"SQUARE", "RELOAD"}, {"TRIANGLE", "SWAP GUN"}, {"CIRCLE", "SLIDE"}, {"X", "USE, HOLD TO SEARCH"}, {"D-PAD UP", "FLASHLIGHT"}, {"START", "PAUSE"} };
+    static const char *t[][2] = { {"LEFT STICK", "MOVE, FORWARD TO RUN"}, {"RIGHT STICK", "LOOK"}, {"R", "FIRE"}, {"L", "AIM"}, {"SQUARE", "RELOAD"}, {"TRIANGLE", "SWAP GUN"}, {"CIRCLE", "SLIDE"}, {"X", "USE, HOLD TO SEARCH"}, {"D-PAD UP", "FLASHLIGHT"}, {"D-PAD LEFT", "KNIFE"}, {"D-PAD RIGHT", "GRENADE"}, {"START", "PAUSE"} };
     PANEL(160, 30, 640, 484);
-    if (words) { centred(480, 52, 36, WHITE, "CONTROLS"); for (int i = 0; i < 10; i++) { text(210, 112 + i*34, 20, AMBER, t[i][0]); text(420, 112 + i*34, 20, WHITE, t[i][1]); } centred(480, 472, 16, DIM, "X OR CIRCLE  BACK"); }
+    if (words) { centred(480, 52, 36, WHITE, "CONTROLS"); for (int i = 0; i < 12; i++) { text(210, 100 + i*30, 20, AMBER, t[i][0]); text(420, 100 + i*30, 20, WHITE, t[i][1]); } centred(480, 472, 16, DIM, "X OR CIRCLE  BACK"); }
   } else if (menu == M_BENCH) {
     PANEL(0, 0, 440, SCR_H);
-    if (words) text(28, 22, 30, WHITE, "GUN BENCH");
+    if (words) { text(28, 22, 30, WHITE, "GUN SHOP"); snprintf(s, sizeof s, "STASH $%d", G.stash); text(240, 30, 20, AMBER, s); }
     int y = 70;
     for (int i = 0; i < BENCH_ROWS; i++) {
       if (i == BENCH_ROWS - 1) { ROW(16, y + 10, 408, i, "DONE", (const char*)NULL); break; }
       int second = i >= 5, k = i % 5, g = second ? G.load.side : G.load.prim;
-      if (k == 0) ROW(16, y, 408, i, second ? "SIDEARM" : "PRIMARY", GUN[g].name);
-      else ROW(16, y, 408, i, SLOT_NAME[k-1], ATT_NAME[k-1][G.load.att[g][k-1]]);
+      int locked = k == 0 ? !owns_gun(g) : !owns_att(g, k-1, G.load.att[g][k-1]);
+      char v[40]; snprintf(v, sizeof v, "%s%s", locked ? "* " : "", k == 0 ? GUN[g].name : ATT_NAME[k-1][G.load.att[g][k-1]]);
+      ROW(16, y, 408, i, k == 0 ? (second ? "SIDEARM" : "PRIMARY") : SLOT_NAME[k-1], v);
       y += 39; if (i == 4) y += 14;
     }
     /* how the gun being looked at measures up */
@@ -532,7 +671,15 @@ static void draw_menu(int words) {
       float v = bars[i] < .03f ? .03f : bars[i] > 1 ? 1 : bars[i];
       if (words) text(490, 388 + i*30, 16, DIM, bn[i]); else { float back[4] = {1,1,1,.15f}; box2d(630, 392 + i*30, 290, 10, back); box2d(630, 392 + i*30, 290*v, 10, GREEN); }
     }
-    if (words) { centred(705, 40, 30, WHITE, d->name); text(28, SCR_H - 30, 16, DIM, "LEFT / RIGHT CHANGE   CIRCLE DONE"); }
+    if (words) {
+      centred(705, 40, 30, WHITE, d->name); text(28, SCR_H - 30, 16, DIM, "LEFT / RIGHT CHANGE   CIRCLE DONE");
+      int k = row % 5, gun = row >= 5 ? G.load.side : G.load.prim;
+      if (row < BENCH_ROWS - 1 && (k == 0 ? !owns_gun(gun) : !owns_att(gun, k-1, a[k-1]))) {
+        int price = k == 0 ? gun_price(gun) : att_price(k-1, a[k-1]);
+        if (k && !owns_gun(gun)) centred(705, 326, 24, AMBER, "BUY THE GUN FIRST");
+        else { snprintf(s, sizeof s, G.stash >= price ? "X  BUY  $%d" : "LOCKED  $%d", price); centred(705, 326, 30, G.stash >= price ? GREEN : RED, s); if (G.stash < price) centred(705, 90, 16, DIM, "EARN MORE IN THE DMZ"); }
+      }
+    }
   }
 }
 
@@ -540,7 +687,7 @@ int main(void) {
   scePowerSetArmClockFrequency(444); scePowerSetBusClockFrequency(222);
   scePowerSetGpuClockFrequency(222); scePowerSetGpuXbarClockFrequency(166);
   sceIoRemove("ux0:data/chestcam/log.txt");
-  logf_("Chest Cam", "test build 9");
+  logf_("Chest Cam", "test build 10");
   int shacc = exists("ur0:data/libshacccg.suprx") || exists("ur0:data/external/libshacccg.suprx");
   logf_("libshacccg.suprx:", shacc ? "found" : "MISSING");
   if (!shacc) { logf_("stopping:", "install libshacccg.suprx in ur0:data/ first"); sceKernelDelayThread(500000); sceKernelExitProcess(0); }
@@ -561,11 +708,12 @@ int main(void) {
 
   GLuint tFloor = texture("t_floor.rgba",512,512,1), tWall = texture("t_wall.rgba",512,512,1), tCeil = texture("t_ceil.rgba",512,512,1),
          tWood = texture("t_wood.rgba",512,512,1), tGrain = texture("t_grain.rgba",256,256,1), tFont = texture("font.rgba",1024,512,0);
-  struct { GLuint lmFloor[2], lmWall[2]; Mesh wall, floor, ceil, detail, column, wood, other, glow[2]; } maps[3];
-  for (int i = 0; i < 3; i++) {
-    const char *pre = i == 1 ? "b_" : i == 2 ? "s_" : ""; char name[48]; int width = LEVELS[i].n*3, lm = i == 1 ? 512 : 384;
+  struct { GLuint lmFloor[2], lmWall[2]; Mesh wall, floor, ceil, detail, column, wood, other, glow[2]; } maps[4];
+  for (int i = 0; i < 4; i++) {
+    const char *pre = i == 1 ? "b_" : i == 2 ? "s_" : i == SUBWAY ? "u_" : ""; char name[48]; int width = LEVELS[i].n*3, lm = i == 1 ? 512 : 384;
 #define F(x) (snprintf(name, sizeof name, "%s%s", pre, x), name)
     for (int n = 0; n < 2; n++) {
+      if (i == SUBWAY && n == 0) continue;   /* underground it is always dark */
       maps[i].lmFloor[n] = texture(F(n ? "lm_floor_night.rgba" : "lm_floor_day.rgba"), lm, lm, 0);
       maps[i].lmWall[n] = texture(F(n ? "lm_wall_night.rgba" : "lm_wall_day.rgba"), 1024, 1024, 0);
       probe[i][n] = load(F(n ? "probe_night.bin" : "probe_day.bin"), NULL);
@@ -580,10 +728,12 @@ int main(void) {
   for (int i = 0; i < 5; i++) { char name[32]; snprintf(name, sizeof name, "h_%s", hands[i]); handL[i] = mesh(name, 0); snprintf(name, sizeof name, "a_%s", hands[i]); armL[i] = mesh(name, 0); }
   load_guns();
   for (int z = 0; z < ZKINDS; z++) for (int i = 0; i < 7; i++) { char name[32]; snprintf(name, sizeof name, "z%d_%s", z, parts[i]); zmesh[z][i] = mesh(name, 0); }
+  build_extras();
   int bytes; short *pcm = load("sounds.pcm", &bytes);
   step("starting sound"); audio_init(pcm);
 
   step("all files loaded");
+  { char m[64]; snprintf(m, sizeof m, "%d KB", (int)(vglMemFree(VGL_MEM_ALL)/1024)); logf_("graphics memory left:", m); }
   /* the scene is drawn into this picture first, then bent by the lens shader */
   GLuint rtTex, rtFb, rtDepth;
   glGenTextures(1, &rtTex); glBindTexture(GL_TEXTURE_2D, rtTex); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, RT_W, RT_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -604,7 +754,7 @@ int main(void) {
     unsigned stick = (c.ly < 50) | (c.ly > 205) << 1 | (c.lx < 50) << 2 | (c.lx > 205) << 3, push = stick & ~stickBefore; stickBefore = stick;
 #define AXIS(v) (fabsf(((v) - 128)/127.0f) < .15f ? 0 : ((v) - 128)/127.0f)
     Pad pad = { AXIS(c.lx), AXIS(c.ly), AXIS(c.rx), AXIS(c.ry), !!(c.buttons & SCE_CTRL_RTRIGGER), !!(c.buttons & SCE_CTRL_LTRIGGER),
-                !!(c.buttons & SCE_CTRL_CIRCLE), !!(c.buttons & SCE_CTRL_SQUARE), !!(c.buttons & SCE_CTRL_CROSS), !!(c.buttons & SCE_CTRL_TRIANGLE), !!(c.buttons & SCE_CTRL_UP) };
+                !!(c.buttons & SCE_CTRL_CIRCLE), !!(c.buttons & SCE_CTRL_SQUARE), !!(c.buttons & SCE_CTRL_CROSS), !!(c.buttons & SCE_CTRL_TRIANGLE), !!(c.buttons & SCE_CTRL_UP), !!(c.buttons & SCE_CTRL_LEFT), !!(c.buttons & SCE_CTRL_RIGHT) };
     int frozen = menu != M_NONE;
     if (menu != M_NONE) {
       menu_input((hit & SCE_CTRL_UP) || (push & 1), (hit & SCE_CTRL_DOWN) || (push & 2), (hit & SCE_CTRL_LEFT) || (push & 4), (hit & SCE_CTRL_RIGHT) || (push & 8),
@@ -614,7 +764,8 @@ int main(void) {
     } else if (hit & SCE_CTRL_START) { menu = M_PAUSE; row = 0; frozen = 1; click(1); }
     else if ((hit & SCE_CTRL_CROSS) && G.scene == SC_HUB && G.station >= 0) {
       if (G.station == 0) game_zombies(); else if (G.station == 3) game_dmz();
-      else if (G.station == 4) { menu = M_BENCH; row = 0; frozen = 1; }
+      else if (G.station == 4) { menu = M_BENCH; row = 0; frozen = 1; kept = G.load; }
+      else if (G.station == 5) game_subway();
       else { if (G.station == 1) G.hard = !G.hard; else G.night = !G.night; save(); }
       plat_sound(SND_SEAT, .6f, 1.3f, NULL, 0);
     }
@@ -626,7 +777,7 @@ int main(void) {
     else if (!frozen && menu == M_NONE) game_step(&pad, dt);
 
     if (G.banked) { save(); G.banked = 0; }
-    int lv = G.level, n = G.night; const float *fog = n ? FOG_NIGHT : FOG_DAY, *amb = n ? AMB_NIGHT : AMB_DAY;
+    int lv = G.level, n = G.night || lv == SUBWAY; const float *fog = n ? FOG_NIGHT : FOG_DAY, *amb = n ? AMB_NIGHT : AMB_DAY;
     float aspect = 960.0f/544.0f, gfov = 2*atanf(tanf(.73f)/aspect); gfov = gfov < .95f ? .95f : gfov > 1.25f ? 1.25f : gfov;
     Mat VP = mmul(mpersp(G.fov, aspect, .05f, 70), G.view), gunVP = mmul(mpersp(gfov, aspect, .008f, 5), G.view);
     float fwd[3] = { -sinf(G.cy)*cosf(G.cp), sinf(G.cp), -cosf(G.cy)*cosf(G.cp) };
@@ -659,6 +810,10 @@ int main(void) {
       const Pickup *p = &G.pk[i]; if (p->life <= 0 || (p->life < 5 && sinf(p->life*14) < 0)) continue;
       Mat m = mmul(mT(p->x, .02f + sinf(G.time*3)*.015f, p->z), mRY(G.time));
       light_from_probe(p->x, p->z, .12f, .1f); draw(p->kind ? &pkHealth : &pkAmmo, &m, NULL, 0);
+    }
+    draw_fixtures();
+    for (int i = 0; i < MAXN_; i++) if (G.nade[i].used) {
+      const Nade *q = &G.nade[i]; Mat at = mmul(mT(q->p[0], q->p[1], q->p[2]), mRX(q->spin)); light_from_probe(q->p[0], q->p[2], .15f, .15f); draw(&nadeM, &at, NULL, 0);
     }
     if (G.mode == MODE_DMZ && G.scene != SC_HUB) {
       v4(lit.opt, 0, torch, G.flash*2.4f, 0); glUseProgram(lit.p); attribs(6); glBindTexture(GL_TEXTURE_2D, tGrain);
@@ -702,6 +857,10 @@ int main(void) {
       Mat at = mmul(G.cam, mT(.2f, .03f, -.8f)); at = mmul(at, mRX(.12f)); at = mmul(at, mRY(1.57f + sinf(spin*.6f)*.55f)); at = mmul(at, mT(0, 0, g < NPRIMARY ? .1f : 0));
       v3(lit.amb, .5f, .5f, .53f); v3(lit.dirCol, .75f, .72f, .68f); v3(lit.ldir, .3f, .85f, .4f);
       v4(lit.opt, 0, 0, 0, 0); draw_still(g, &at);
+    } else if (G.knifeT > 0 || G.throwT > 0) {
+      if (G.knifeT > 0) draw(&knifeM, &G.knife, NULL, 0);
+      else if (G.throwT < .45f) { Mat at = mmul(G.knife, mT(0, -.04f, .045f)); draw(&nadeM, &at, NULL, 0); }
+      draw(&handR, &G.knife, NULL, 0); draw(&armR, &G.knifeArm, NULL, 0);
     } else if (!(G.scoped > .9f && lensOn)) {
       draw_gun(wid, &G.gun, &G.slide, &G.cyl, &G.pump);
       if (G.magVis) draw(G.magKind == MAG_SHELL ? &shellM : G.magKind == MAG_LOADER ? &loaderM : gun_mag(wid), &G.mag, NULL, 0);
@@ -735,7 +894,7 @@ int main(void) {
     SceDateTime d; sceRtcGetCurrentClockLocalTime(&d);
     snprintf(s, sizeof s, "%04d-%02d-%02d %02d:%02d:%02d", d.year, d.month, d.day, d.hour, d.minute, d.second); text(SCR_W-230, 22, 16, white, s);
     text(SCR_W-250, 44, 16, white, "CHEST CAM 4  X60392817");
-    snprintf(s, sizeof s, "TEST BUILD 9   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
+    snprintf(s, sizeof s, "TEST BUILD 10   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
     if (G.scene == SC_OUT) {
       centred(480, 160, 52, green, "EXTRACTED");
       snprintf(s, sizeof s, "LOOT $%d     KILLS %d", G.loot, G.kills); centred(480, 250, 24, white, s);
@@ -747,6 +906,7 @@ int main(void) {
       centred(480, 330, 24, amber, "X  TRY AGAIN"); centred(480, 368, 24, white, "CIRCLE  BACK TO THE SAFE ROOM");
     } else {
       snprintf(s, sizeof s, "%s  %d / %d", GUN[G.w[G.slot].id].name, G.w[G.slot].ammo, G.w[G.slot].res); text(22, SCR_H-52, 20, G.w[G.slot].ammo <= gun_cap(G.w[G.slot].id)/4 ? amber : white, s);
+      snprintf(s, sizeof s, "GRENADES %d", G.nades); text(22, SCR_H-80, 16, G.nades ? white : dim, s);
       if (G.scene == SC_PLAY || G.scene == SC_DYING) {
         if (G.mode == MODE_DMZ) {
           snprintf(s, sizeof s, "LOOT $%d", G.loot); text(22, 58, 26, amber, s);
@@ -763,18 +923,26 @@ int main(void) {
           }
         } else {
           snprintf(s, sizeof s, "ROUND %d", G.round); text(22, 58, 26, red, s);
-          snprintf(s, sizeof s, "ZOMBIES %d   SCORE %d", G.toSpawn + G.alive, G.score); text(22, 90, 16, white, s);
+          snprintf(s, sizeof s, "ZOMBIES %d   KILLS %d", G.toSpawn + G.alive, G.kills); text(22, 90, 16, white, s);
+          snprintf(s, sizeof s, "POINTS %d", G.points); text(22, 112, 24, amber, s);
+          if (G.perks) { snprintf(s, sizeof s, "%s%s%s", G.perks >> PERK_RELOAD & 1 ? "QUICK HANDS  " : "", G.perks >> PERK_HEALTH & 1 ? "TOUGH SKIN  " : "", G.perks >> PERK_SPEED & 1 ? "FAST FEET" : ""); text(22, 142, 16, green, s); }
+          for (int i = 0; i < G.nbuys; i++) {
+            const Buy *b = &G.buys[i]; if (i == G.buy || (b->kind == BUY_DOOR && G.door[b->arg])) continue;
+            float p[3] = { b->x, 2.3f, b->z }, x, y;
+            if (hypotf(b->x - G.x, b->z - G.z) < 10 && sees(G.x, G.z, b->x, b->z) && on_screen(&VP, p, lensOn, &x, &y)) { buy_label(i, s, sizeof s); centred(x, y, 16, b->kind == BUY_DOOR ? amber : white, s); }
+          }
+          if (G.buy >= 0) { char t[80]; buy_label(G.buy, s, sizeof s); snprintf(t, sizeof t, "X  %s", s); centred(480, 392, 26, amber, t); }
         }
         snprintf(s, sizeof s, "HEALTH %d%s", (int)ceilf(G.hp), G.hard ? "   HARDCORE" : ""); text(SCR_W-260, SCR_H-52, 20, G.hp < 40 ? red : white, s);
-        text(SCR_W-500, SCR_H-24, 13, dim, "SQUARE RELOAD  TRIANGLE SWAP  START MENU");
+        text(SCR_W-520, SCR_H-24, 13, dim, "D-PAD LEFT KNIFE   D-PAD RIGHT GRENADE");
       } else {
-        const char *name[STATIONS] = { "ZOMBIES", G.hard ? "HARDCORE: ON" : "HARDCORE: OFF", G.night ? "NIGHT" : "DAY", "DMZ", "GUN BENCH" };
+        const char *name[STATIONS] = { "ZOMBIES", G.hard ? "HARDCORE: ON" : "HARDCORE: OFF", G.night ? "NIGHT" : "DAY", "DMZ", "GUN BENCH", "SUBWAY" };
         for (int i = 0; i < STATIONS; i++) {
           float p[3] = { STATION_AT[i][0], 2.0f, STATION_AT[i][1] }, x, y;
-          if (sees(G.x, G.z, p[0], p[2]) && on_screen(&VP, p, lensOn, &x, &y)) centred(x, y, i == 0 || i >= 3 ? 24 : 18, i == 0 ? green : i == 1 || i == 3 ? amber : white, name[i]);
+          if (sees(G.x, G.z, p[0], p[2]) && on_screen(&VP, p, lensOn, &x, &y)) centred(x, y, i == 0 || i >= 3 ? 24 : 18, i == 0 || i == 5 ? green : i == 1 || i == 3 ? amber : white, name[i]);
         }
         text(22, 58, 22, green, "SAFE ROOM"); snprintf(s, sizeof s, "STASH $%d", G.stash); text(22, 88, 18, amber, s);
-        if (G.station >= 0) centred(480, 400, 24, amber, G.station == 0 ? "PRESS X TO START ZOMBIES" : G.station == 1 ? "PRESS X TO TURN HARDCORE ON OR OFF" : G.station == 2 ? "PRESS X TO SWITCH DAY AND NIGHT" : G.station == 3 ? "PRESS X TO GO INTO THE DMZ" : "PRESS X TO CHANGE YOUR GUNS");
+        if (G.station >= 0) centred(480, 400, 24, amber, G.station == 0 ? "PRESS X TO START ZOMBIES" : G.station == 1 ? "PRESS X TO TURN HARDCORE ON OR OFF" : G.station == 2 ? "PRESS X TO SWITCH DAY AND NIGHT" : G.station == 3 ? "PRESS X TO GO INTO THE DMZ" : G.station == 4 ? "PRESS X FOR THE GUN SHOP" : "PRESS X TO GO DOWN TO THE SUBWAY");
         text(SCR_W-500, SCR_H-24, 13, dim, "START MENU  R FIRE  TRIANGLE SWAP");
       }
       if (G.msgT > 0 && G.station < 0) centred(480, 130, strlen(G.msg) > 26 ? 22 : 30, white, G.msg);
