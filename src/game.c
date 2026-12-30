@@ -33,7 +33,7 @@ void mxp(const Mat *m, const float *p, float *o) { for (int r = 0; r < 3; r++) o
 #define CHAIN(a,b) a = mmul(a, b)
 
 /* ---------------- the body and the gun ---------------- */
-static float pendX, pendY, ax, ay, strafe, jolt, gz, gzv, gr, grv, msx, msvx, msy, msvy, msz, msvz, side, slideT, slideCd, slideK, slideDX, slideDZ, aimV, aimHold, cvy, cvp, tired, cool, offX[6], offV[6];
+static float pendX, pendY, ax, ay, strafe, jolt, gz, gzv, gr, grv, msx, msvx, msy, msvy, msz, msvz, side, slideT, slideCd, slideK, slideDX, slideDZ, aimV, cvy, cvp, tired, cool, offX[6], offV[6];
 static int wasAim, wasSlide, wasReload, wasSwap, wasLight, held;
 static float fired;                        /* how far this frame's shot can be heard */
 enum { ACT_NONE, ACT_MAG, ACT_CYL, ACT_SHELL, ACT_PUMP, ACT_SWAP };
@@ -83,7 +83,7 @@ static void reset(int level) {
   memset(&G, 0, sizeof G);
   G.night = night; G.hard = hard; G.chest = chest; G.stash = stash; G.banked = banked; G.sens = sens; G.shakeAmt = amt; G.load = load;
   G.level = level; G.station = G.crate = -1; smokeT = 0;
-  pendX = pendY = ax = ay = strafe = jolt = gz = gzv = gr = grv = msx = msvx = msy = msvy = msz = msvz = slideT = slideCd = slideK = aimV = aimHold = cvy = cvp = tired = cool = 0;
+  pendX = pendY = ax = ay = strafe = jolt = gz = gzv = gr = grv = msx = msvx = msy = msvy = msz = msvz = slideT = slideCd = slideK = aimV = cvy = cvp = tired = cool = 0;
   side = 1; wasAim = wasSlide = wasReload = wasSwap = wasLight = held = 0; fired = 0; memset(offX, 0, sizeof offX); memset(offV, 0, sizeof offV); memset(&act, 0, sizeof act); memset(loose, 0, sizeof loose);
   spawnT = gap = fieldT = 0; ambT = 2; fieldGoal = -1;
   game_rearm();
@@ -281,7 +281,7 @@ static void try_fire(void) {
 }
 
 static void player(const Pad *pad, float dt) {
-  float m = ((pad->aim || aimHold > 0) ? (ATT(ATT_SIGHT) == 3 ? .3f : .55f) : 1)*G.sens;   /* sticks, with the same squared response as a controller in the browser */
+  float m = (pad->aim ? (ATT(ATT_SIGHT) == 3 ? .3f : .55f) : 1)*G.sens;   /* sticks, with the same squared response as a controller in the browser */
   pendX += pad->lx*fabsf(pad->lx)*3.8f*dt*m; pendY += pad->ly*fabsf(pad->ly)*2.6f*dt*m;
   G.safeT += dt;
   if (pad->slide && !wasSlide && slideT <= 0 && slideCd <= 0) {
@@ -296,8 +296,7 @@ static void player(const Pad *pad, float dt) {
   if (pad->light && !wasLight) { if (ATT(ATT_UNDER) == 2) WPN->light = !WPN->light; else G.chest = !G.chest; SFX(DRY, .2f, 1, NULL, 0); }
   wasLight = pad->light;
   float k = 1 - expf(-dt*24), dx = pendX*k, dy = pendY*k; pendX -= dx; pendY -= dy;
-  aimHold = pad->fire ? .7f : fmaxf(0, aimHold - dt);
-  int aiming = (pad->aim || aimHold > 0) && (!act.type || act.type == ACT_PUMP);
+  int aiming = pad->aim && (!act.type || act.type == ACT_PUMP);
   float lx = aiming ? .05f : .11f, ly = aiming ? .036f : .08f, back = expf(-dt*(aiming ? 6.5f : 3.2f));
   G.yaw -= dx*.85f; G.pitch = clampf(G.pitch - dy*.85f, -1.2f, 1.2f); ax = clampf(ax*back - dx*.3f, -lx, lx); ay = clampf(ay*back - dy*.3f, -ly, ly);
   float mx = pad->mx, my = pad->my, l = hypotf(mx, my); if (l > 1) { mx /= l; my /= l; }

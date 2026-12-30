@@ -94,6 +94,7 @@ static const char *LENS_F =
 " float2 ca = (u - 0.5)*(r*0.022); float3 mid = tex2D(tex, u).rgb;\n"
 " float3 c = float3(tex2D(tex, u + ca).r, mid.g, tex2D(tex, u - ca).b);\n"
 " float3 mb = (tex2D(tex, u + blur).rgb + tex2D(tex, u - blur).rgb)*0.5; c = lerp(c, mb, clamp(length(blur)*80.0, 0.0, 0.8));\n"
+" c = lerp(c, sqrt(saturate(c))*0.9 + 0.02, sc.x*0.7);\n"   /* a scope gathers light */
 " c = max((c - 0.45)*1.1 + 0.47, 0.0); c = c/(1.0 + max(c - 0.78, 0.0)*0.4);\n"
 " c = max((c - 0.45)*1.1 + 0.47, 0.0); c = c/(1.0 + max(c - 0.78, 0.0)*0.4);\n"
 " float l = dot(c, float3(0.299, 0.587, 0.114)); c = lerp(float3(l, l, l), c, 0.68)*float3(0.975, 1.012, 0.97); c = c*0.955 + 0.022;\n"
@@ -103,7 +104,9 @@ static const char *LENS_F =
 " c = lerp(c, float3(0.34, 0.01, 0.0), clamp(hurt*(0.25 + 0.75*smoothstep(0.05, 0.7, r)), 0.0, 0.85)); c *= 1.0 - dark;\n"
 " float2 e = abs(u - 0.5)*2.0; c *= (1.0 - smoothstep(0.955, 1.005, max(e.x, e.y)))*(1.0 - smoothstep(0.93, 1.02, r));\n"
 " float d = length(float2(p.x*asp, p.y)); c *= 1.0 - smoothstep(0.8, 0.83, d)*sc.x;\n"
-" float ln = min(step(abs(p.y), 0.006) + step(abs(p.x), 0.0035), 1.0); c *= 1.0 - ln*sc.x*step(0.035, d)*0.8;\n"
+" float ln = min(step(abs(p.y), 0.006) + step(abs(p.x), 0.0035), 1.0); c *= 1.0 - ln*sc.x*step(0.035, d)*0.85;\n"
+" c = lerp(c, float3(0.2, 0.21, 0.23), sc.x*step(0.772, d)*step(d, 0.812));\n"   /* the rim of the tube */
+" c = lerp(c, float3(1.0, 0.16, 0.1), sc.x*step(d, 0.009));\n"
 " return float4(c, 1.0); }\n";
 
 typedef struct { GLuint p; GLint vp[4], m[3], opt, amb, dirCol, ldir, eye, torchPos, torchDir, flashPos, fogCol, p0, p1, sc; } Prog;
@@ -537,7 +540,7 @@ int main(void) {
   scePowerSetArmClockFrequency(444); scePowerSetBusClockFrequency(222);
   scePowerSetGpuClockFrequency(222); scePowerSetGpuXbarClockFrequency(166);
   sceIoRemove("ux0:data/chestcam/log.txt");
-  logf_("Chest Cam", "test build 8");
+  logf_("Chest Cam", "test build 9");
   int shacc = exists("ur0:data/libshacccg.suprx") || exists("ur0:data/external/libshacccg.suprx");
   logf_("libshacccg.suprx:", shacc ? "found" : "MISSING");
   if (!shacc) { logf_("stopping:", "install libshacccg.suprx in ur0:data/ first"); sceKernelDelayThread(500000); sceKernelExitProcess(0); }
@@ -732,7 +735,7 @@ int main(void) {
     SceDateTime d; sceRtcGetCurrentClockLocalTime(&d);
     snprintf(s, sizeof s, "%04d-%02d-%02d %02d:%02d:%02d", d.year, d.month, d.day, d.hour, d.minute, d.second); text(SCR_W-230, 22, 16, white, s);
     text(SCR_W-250, 44, 16, white, "CHEST CAM 4  X60392817");
-    snprintf(s, sizeof s, "TEST BUILD 8   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
+    snprintf(s, sizeof s, "TEST BUILD 9   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
     if (G.scene == SC_OUT) {
       centred(480, 160, 52, green, "EXTRACTED");
       snprintf(s, sizeof s, "LOOT $%d     KILLS %d", G.loot, G.kills); centred(480, 250, 24, white, s);
