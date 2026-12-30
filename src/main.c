@@ -334,15 +334,15 @@ static void ring2d(float r0, float r1, const float *col) {
     fx_quad(p, uv, col);
   }
 }
-static void scope_overlay(float k) {
+static void scope_overlay(const Mat *screen, float k) {
   float R = SCR_H/2.0f, cx = SCR_W/2.0f, cy = SCR_H/2.0f;
   float lift[4] = { .6f, .65f, .65f, .1f*k }, black[4] = { 0, 0, 0, k }, rim[4] = { .2f, .21f, .23f, k }, line[4] = { 0, 0, 0, .85f*k }, dot[4] = { 1, .16f, .1f, k };
-  ring2d(0, R*.8f, lift); flush(&fx, &ortho, 1);
+  ring2d(0, R*.8f, lift); flush(&fx, screen, 1);
   ring2d(R*.81f, SCR_W, black); ring2d(R*.772f, R*.812f, rim);
   float in = R*.035f, out = R*.772f;
   box2d(cx - out, cy - 1, out - in, 2, line); box2d(cx + in, cy - 1, out - in, 2, line);
   box2d(cx - 1, cy - out, 2, out - in, line); box2d(cx - 1, cy + in, 2, out - in, line);
-  ring2d(0, 3, dot); flush(&fx, &ortho, 0);
+  ring2d(0, 3, dot); flush(&fx, screen, 0);
 }
 #define MAP_PX 4.0f
 static void minimap(float ox, float oy) {
@@ -908,7 +908,7 @@ int main(void) {
     const float *white = WHITE, *red = RED, *dim = DIM, *amber = AMBER, *green = GREEN; char s[96];
     if (menu != M_NONE) { draw_menu(0); flush(&fx, &ortho, 0); draw_menu(1); }
     else {
-    if (!lensOn && G.scoped > 0) scope_overlay(G.scoped);
+    if (!lensOn && G.scoped > 0) scope_overlay(&ortho, G.scoped);
     if (!lensOn && G.hurt > .02f) { float c[4] = { .72f, .02f, .01f, .6f*(G.hurt > 1 ? 1 : G.hurt) }; box2d(0, 0, SCR_W, SCR_H, c); flush(&fx, &ortho, 0); }   /* the lens does this when it is on */
     if (fmodf(G.time, 1.2f) < .8f) { float at[3] = {30, 34, 0}, r[3] = {1,0,0}, u[3] = {0,1,0}; float solid[4] = {1,.2f,.15f,1}; sprite(at, 11, solid, r, u); flush(&fx, &ortho, 0); }
     text(46, 24, 18, red, "REC"); snprintf(s, sizeof s, "%02d:%02d", (int)G.time/60, (int)G.time%60); text(90, 24, 18, white, s);
