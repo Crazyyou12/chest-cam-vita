@@ -13,7 +13,7 @@
 - **Guns:** carbine, SMG, shotgun, marksman rifle, pistol and revolver, with sights, suppressors, grips, flashlights, lasers and bigger magazines.
 - **Extras:** day or night, Hardcore mode, and settings for look speed, camera shake, lens effect and volume.
 
-**Download:** get `ChestCam.vpk` from the [Releases page](https://github.com/Crazyyou12/chest-cam-vita/releases/tag/vita). This is test build 11 and still being worked on.
+**Download:** get `ChestCam.vpk` from the [Releases page](https://github.com/Crazyyou12/chest-cam-vita/releases/tag/vita). This is test build 12 and still being worked on.
 
 Your guns, settings and stash are saved in `ux0:data/chestcam/save.txt`.
 
