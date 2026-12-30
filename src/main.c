@@ -159,7 +159,7 @@ static Mesh mesh(const char *name, int split) {   /* split: the width of the are
     }
     if (at > first) { M.block[M.nblock].first = first; M.block[M.nblock].count = at - first; memcpy(M.block[M.nblock].lo, lo, 12); memcpy(M.block[M.nblock].hi, hi, 12); M.nblock++; }
   }
-  glGenBuffers(1, &M.vbo); glBindBuffer(GL_ARRAY_BUFFER, M.vbo); glBufferData(GL_ARRAY_BUFFER, size, out, GL_STATIC_DRAW);
+  if (size) glGenBuffers(1, &M.vbo), glBindBuffer(GL_ARRAY_BUFFER, M.vbo), glBufferData(GL_ARRAY_BUFFER, size, out, GL_STATIC_DRAW);
   free(a); free(out); free(cell); return M;
 }
 static int visible(const Mat *vp, const float *lo, const float *hi) {
@@ -177,7 +177,7 @@ static void pointers(int first) {
   for (int i = 0; i < 6; i++) glVertexAttribPointer(i, size[i], GL_FLOAT, GL_FALSE, STR*4, (const void*)(size_t)((first*STR + off[i])*4));
 }
 static void attribs(int n) { for (int i = 0; i < 6; i++) if (i < n) glEnableVertexAttribArray(i); else glDisableVertexAttribArray(i); }
-static float *probe[2][2];   /* [map][day or night] */
+static float *probe[3][2];   /* [map][day or night] */
 static void light_from_probe(float x, float z, float lift_amb, float lift_dir) {
   int g = G.level == 1 ? 128 : 64; float size = LEVELS[G.level].n*3.0f;
   int i = (int)(x/size*g), j = (int)(z/size*g); i = i < 0 ? 0 : i >= g ? g-1 : i; j = j < 0 ? 0 : j >= g ? g-1 : j;
@@ -537,7 +537,7 @@ int main(void) {
   scePowerSetArmClockFrequency(444); scePowerSetBusClockFrequency(222);
   scePowerSetGpuClockFrequency(222); scePowerSetGpuXbarClockFrequency(166);
   sceIoRemove("ux0:data/chestcam/log.txt");
-  logf_("Chest Cam", "test build 7");
+  logf_("Chest Cam", "test build 8");
   int shacc = exists("ur0:data/libshacccg.suprx") || exists("ur0:data/external/libshacccg.suprx");
   logf_("libshacccg.suprx:", shacc ? "found" : "MISSING");
   if (!shacc) { logf_("stopping:", "install libshacccg.suprx in ur0:data/ first"); sceKernelDelayThread(500000); sceKernelExitProcess(0); }
@@ -732,7 +732,7 @@ int main(void) {
     SceDateTime d; sceRtcGetCurrentClockLocalTime(&d);
     snprintf(s, sizeof s, "%04d-%02d-%02d %02d:%02d:%02d", d.year, d.month, d.day, d.hour, d.minute, d.second); text(SCR_W-230, 22, 16, white, s);
     text(SCR_W-250, 44, 16, white, "CHEST CAM 4  X60392817");
-    snprintf(s, sizeof s, "TEST BUILD 7   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
+    snprintf(s, sizeof s, "TEST BUILD 8   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
     if (G.scene == SC_OUT) {
       centred(480, 160, 52, green, "EXTRACTED");
       snprintf(s, sizeof s, "LOOT $%d     KILLS %d", G.loot, G.kills); centred(480, 250, 24, white, s);
