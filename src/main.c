@@ -101,7 +101,7 @@ static const char *LENS_F =
 " float2 g = frac(floor(v*float2(720.0, 408.0))*float2(0.1031, 0.1137) + frac(time*7.3)*9.1); g += dot(g, g.yx + 19.19);\n"
 " c += (frac((g.x + g.y)*g.x) - 0.5)*(0.038 + 0.06*max(0.0, 0.3 - l));\n"
 " c *= 1.0 - smoothstep(0.36, 0.95, r)*0.6;\n"
-" c = lerp(c, float3(0.34, 0.01, 0.0), clamp(hurt*(0.25 + 0.75*smoothstep(0.05, 0.7, r)), 0.0, 0.85)); c *= 1.0 - dark;\n"
+" c = lerp(c, float3(0.72, 0.02, 0.01), clamp(hurt*(0.5 + 0.5*smoothstep(0.05, 0.7, r)), 0.0, 0.85)); c *= 1.0 - dark;\n"
 " float2 e = abs(u - 0.5)*2.0; c *= (1.0 - smoothstep(0.955, 1.005, max(e.x, e.y)))*(1.0 - smoothstep(0.93, 1.02, r));\n"
 " float d = length(float2(p.x*asp, p.y)); c *= 1.0 - smoothstep(0.8, 0.83, d)*sc.x;\n"
 " float ln = min(step(abs(p.y), 0.006) + step(abs(p.x), 0.0035), 1.0); c *= 1.0 - ln*sc.x*step(0.035, d)*0.85;\n"
@@ -687,7 +687,7 @@ int main(void) {
   scePowerSetArmClockFrequency(444); scePowerSetBusClockFrequency(222);
   scePowerSetGpuClockFrequency(222); scePowerSetGpuXbarClockFrequency(166);
   sceIoRemove("ux0:data/chestcam/log.txt");
-  logf_("Chest Cam", "test build 10");
+  logf_("Chest Cam", "test build 11");
   int shacc = exists("ur0:data/libshacccg.suprx") || exists("ur0:data/external/libshacccg.suprx");
   logf_("libshacccg.suprx:", shacc ? "found" : "MISSING");
   if (!shacc) { logf_("stopping:", "install libshacccg.suprx in ur0:data/ first"); sceKernelDelayThread(500000); sceKernelExitProcess(0); }
@@ -880,7 +880,7 @@ int main(void) {
       glUseProgram(lens.p); glBindBuffer(GL_ARRAY_BUFFER, 0); attribs(1); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, tri);
       glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, rtTex);
       float low = G.hp < 60 ? (60 - G.hp)/110 : 0, dark = G.scene == SC_OVER || G.scene == SC_OUT ? .65f : menu == M_BENCH ? .35f : menu == M_TITLE ? .35f : menu != M_NONE ? .3f : 0;
-      v4(lens.p0, fmodf(G.time, 100), aspect, G.hurt*.7f + low, dark); v4(lens.sc, menu == M_NONE ? G.scoped : 0, 0, 0, 0); v4(lens.p1, G.blur[0], G.blur[1], 1.0f/RT_W, 1.0f/RT_H);
+      v4(lens.p0, fmodf(G.time, 100), aspect, G.hurt + low, dark); v4(lens.sc, menu == M_NONE ? G.scoped : 0, 0, 0, 0); v4(lens.p1, G.blur[0], G.blur[1], 1.0f/RT_W, 1.0f/RT_H);
       glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
@@ -889,12 +889,13 @@ int main(void) {
     const float *white = WHITE, *red = RED, *dim = DIM, *amber = AMBER, *green = GREEN; char s[96];
     if (menu != M_NONE) { draw_menu(0); flush(&fx, &ortho, 0); draw_menu(1); }
     else {
+    if (!lensOn && G.hurt > .02f) { float c[4] = { .72f, .02f, .01f, .6f*(G.hurt > 1 ? 1 : G.hurt) }; box2d(0, 0, SCR_W, SCR_H, c); flush(&fx, &ortho, 0); }   /* the lens does this when it is on */
     if (fmodf(G.time, 1.2f) < .8f) { float at[3] = {30, 34, 0}, r[3] = {1,0,0}, u[3] = {0,1,0}; float solid[4] = {1,.2f,.15f,1}; sprite(at, 11, solid, r, u); flush(&fx, &ortho, 0); }
     text(46, 24, 18, red, "REC"); snprintf(s, sizeof s, "%02d:%02d", (int)G.time/60, (int)G.time%60); text(90, 24, 18, white, s);
     SceDateTime d; sceRtcGetCurrentClockLocalTime(&d);
     snprintf(s, sizeof s, "%04d-%02d-%02d %02d:%02d:%02d", d.year, d.month, d.day, d.hour, d.minute, d.second); text(SCR_W-230, 22, 16, white, s);
     text(SCR_W-250, 44, 16, white, "CHEST CAM 4  X60392817");
-    snprintf(s, sizeof s, "TEST BUILD 10   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
+    snprintf(s, sizeof s, "TEST BUILD 11   %d FPS   %dK TRIS", (int)(fps + .5f), drawn/1000); text(22, SCR_H-24, 13, dim, s);
     if (G.scene == SC_OUT) {
       centred(480, 160, 52, green, "EXTRACTED");
       snprintf(s, sizeof s, "LOOT $%d     KILLS %d", G.loot, G.kills); centred(480, 250, 24, white, s);

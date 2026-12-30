@@ -846,7 +846,7 @@ static void debris(float dt) {
 
 void game_step(const Pad *pad, float dt) {
   if (G.scene == SC_OUT) return;
-  G.time += dt; G.msgT -= dt; G.hurt *= powf(.12f, dt); G.station = -1;
+  G.time += dt; G.msgT -= dt; G.hurt *= powf(.28f, dt); G.station = -1;
   if (G.scene == SC_DYING || G.scene == SC_OVER) {
     G.dieT += dt; G.velX = G.velZ = 0; if (G.scene == SC_DYING && G.dieT > 2.3f) G.scene = SC_OVER;
     if (G.scene == SC_DYING) zombies_move(dt);
